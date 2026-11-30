@@ -449,6 +449,25 @@ def capacity(request: Request):
             "free_accounts_at_full_quota": int(quota / plans.limits("free")["storage_mb"]),
             "build": BUILD}
 
+@app.get("/v1/capacity")
+def capacity_public():
+    """Public, secret-free headline numbers for the landing page ticker."""
+    try:
+        accounts = db.one("SELECT COUNT(*) n FROM accounts")["n"]
+        files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files")
+    except Exception:
+        accounts, files = 0, {"n": 0, "b": 0}
+    quota_gb = float(os.environ.get("STORAGE_QUOTA_GB", "10"))
+    compute_slots = int(os.environ.get("COMPUTE_SLOTS", "2"))
+    return {"accounts": accounts,
+            "files": files["n"], "storage_used_gb": round(files["b"] / 1e9, 3),
+            "storage_capacity_gb": quota_gb,
+            "storage_headroom_gb": round(quota_gb - files["b"] / 1e9, 3),
+            "compute_slots": compute_slots,
+            "products": len(plans.PRODUCTS),
+            "build": BUILD}
+
+
 @app.get("/v1/admin/stats")
 def admin_stats(request: Request):
     _admin(request)
