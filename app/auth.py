@@ -105,6 +105,14 @@ def mint_key(account_id: str, label: str = "key", scopes: str = "*") -> dict:
 
 def current(request: Request) -> dict:
     raw = bearer(request)
+    if raw.startswith("stew_sess_"):
+        # the console signs in with a session token and gets the same access as its own key
+        s = session_account(raw)
+        if not s:
+            raise HTTPException(401, "Session expired, sign in again")
+        request.state.acct = s
+        return {"aid": s["aid"], "email": s["email"], "plan": s["plan"],
+                "kid": None, "scopes": "*", "revoked": 0}
     if not raw.startswith("stew_"):
         raise HTTPException(401, "Missing Stew key. Send Authorization: Bearer stew_live_...")
     row = db.one("""SELECT k.id kid, k.scopes, k.revoked, a.id aid, a.email, a.plan
