@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: stew-cloud-engine
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 -m app.main
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: STEW_ADMIN_SECRET
+        generateValue: true

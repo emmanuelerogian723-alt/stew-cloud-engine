@@ -1,0 +1,363 @@
+"""Stew Cloud engine. One API, one key, every service."""
+import asyncio, json, os, time, secrets, hmac
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+from . import config, db, auth, storage, ai, memory, vector, jobs, mail, tenant, compute, network, plans, billing
+
+START = time.time()
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        await asyncio.to_thread(db.init)
+        app.state.worker = asyncio.create_task(jobs.worker())
+    except Exception as e:
+        print("startup warning:", e)
+    yield
+
+app = FastAPI(title="Stew Cloud", version="1.0.0", lifespan=lifespan,
+              description="One API for storage, database, compute, memory, AI, vector, jobs and network.")
+app.add_middleware(GZipMiddleware, minimum_size=800)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["X-Stew-Ms", "X-RateLimit-Remaining"], max_age=86400)
+
+@app.middleware("http")
+async def timing(request: Request, call_next):
+    t = time.perf_counter()
+    resp = await call_next(request)
+    resp.headers["X-Stew-Ms"] = f"{(time.perf_counter() - t) * 1000:.1f}"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return resp
+
+@app.exception_handler(ValueError)
+async def _ve(_, e): return JSONResponse({"error": str(e)}, 400)
+
+@app.exception_handler(Exception)
+async def _ex(_, e):
+    print("ERR", type(e).__name__, str(e)[:200])
+    return JSONResponse({"error": "Something went wrong on our side", "detail": str(e)[:160]}, 500)
+
+# ───────────────────────── meta
+@app.get("/")
+def root():
+    return {"name": "Stew Cloud", "docs": "/docs", "health": "/health", "mcp": "/mcp",
+            "services": ["storage", "database", "compute", "memory", "ai", "vector", "jobs", "network"]}
+
+@app.get("/health")
+def health():
+    return {"ok": True, "uptime_s": int(time.time() - START), "version": "1.0.0"}
+
+@app.get("/v1/status")
+async def status():
+    async def probe(name, fn):
+        t = time.perf_counter()
+        try:
+            await fn(); ok = True
+        except Exception:
+            ok = False
+        return {"service": name, "ok": ok, "ms": round((time.perf_counter() - t) * 1000, 1)}
+    checks = await asyncio.gather(
+        probe("database", lambda: asyncio.to_thread(db.run, "SELECT 1")),
+        probe("storage", lambda: asyncio.to_thread(storage.client().head_bucket, Bucket=config.R2_BUCKET)),
+        probe("ai", lambda: asyncio.to_thread(lambda: __import__("httpx").get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {config.GROQ_KEY}"}, timeout=8).raise_for_status())),
+    )
+    return {"ok": all(c["ok"] for c in checks), "services": checks,
+            "static": ["memory", "vector", "jobs", "compute", "network"]}
+
+@app.get("/v1/pricing")
+def pricing(): return plans.public()
+
+# ───────────────────────── accounts + keys
+class SignupIn(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    name: str = ""
+
+@app.post("/v1/signup")
+async def signup(b: SignupIn, request: Request):
+    if "@" not in b.email or "." not in b.email.split("@")[-1]:
+        raise HTTPException(400, "Enter a valid email address")
+    out = await asyncio.to_thread(auth.create_account, b.email, b.name)
+    asyncio.create_task(mail.send(b.email, "Your Stew Cloud key",
+        f"<p>Welcome to Stew Cloud.</p><p>Your API key was shown once on screen. Keep it safe.</p><p>Docs: {config.PUBLIC_URL}/docs</p>"))
+    return out
+
+class KeyIn(BaseModel):
+    label: str = "key"
+    scopes: list[str] = ["*"]
+
+SERVICES = ["storage", "database", "compute", "memory", "ai", "vector", "jobs", "network"]
+
+@app.post("/v1/keys")
+async def make_key(b: KeyIn, a=Depends(auth.require("keys"))):
+    lim = plans.limits(a["plan"])["keys"]
+    n = db.one("SELECT COUNT(*) n FROM api_keys WHERE account_id=? AND revoked=0", [a["aid"]])["n"]
+    if n >= lim: raise HTTPException(402, f"Your {a['plan']} plan allows {lim} keys. Upgrade to add more.")
+    bad = [s for s in b.scopes if s != "*" and s not in SERVICES]
+    if bad: raise HTTPException(400, f"Unknown scope(s): {', '.join(bad)}")
+    return await asyncio.to_thread(auth.mint_key, a["aid"], b.label, ",".join(b.scopes))
+
+@app.get("/v1/keys")
+async def list_keys(a=Depends(auth.require("keys"))):
+    return {"keys": db.rows("SELECT id,label,prefix,scopes,revoked,created_at,last_used FROM api_keys WHERE account_id=? ORDER BY created_at DESC", [a["aid"]])}
+
+@app.delete("/v1/keys/{key_id}")
+async def revoke(key_id: str, a=Depends(auth.require("keys"))):
+    db.run("UPDATE api_keys SET revoked=1 WHERE id=? AND account_id=?", [key_id, a["aid"]])
+    return {"revoked": key_id}
+
+@app.get("/v1/me")
+async def me(a=Depends(auth.require("keys"))):
+    lim = plans.limits(a["plan"])
+    day = auth.today()
+    used = {r["service"]: r["n"] for r in db.rows("SELECT service, COUNT(*) n FROM usage WHERE account_id=? AND day=? GROUP BY service", [a["aid"], day])}
+    return {"account_id": a["aid"], "email": a["email"], "plan": a["plan"], "limits": lim,
+            "today": {"calls": sum(used.values()), "by_service": used},
+            "storage_bytes": storage.used_bytes(a["aid"])}
+
+@app.get("/v1/usage")
+async def usage(days: int = 14, a=Depends(auth.require("keys"))):
+    rows = db.rows("SELECT day, service, COUNT(*) calls, SUM(units) units FROM usage WHERE account_id=? GROUP BY day, service ORDER BY day DESC LIMIT ?", [a["aid"], min(days, 60) * 8])
+    return {"usage": rows}
+
+# ───────────────────────── storage
+@app.post("/v1/storage/files")
+async def upload(file: UploadFile = File(...), a=Depends(auth.require("storage"))):
+    data = await file.read()
+    cap = plans.limits(a["plan"])["storage_mb"] * 1024 * 1024
+    if storage.used_bytes(a["aid"]) + len(data) > cap:
+        raise HTTPException(402, "Storage allowance reached. Upgrade your plan or delete files.")
+    out = await asyncio.to_thread(storage.put, a["aid"], file.filename or "file", data, file.content_type)
+    auth.meter(a["aid"], "storage", len(data) / 1e6)
+    return out
+
+@app.get("/v1/storage/files")
+async def files(a=Depends(auth.require("storage"))):
+    auth.meter(a["aid"], "storage")
+    return {"files": storage.listing(a["aid"]), "used_bytes": storage.used_bytes(a["aid"])}
+
+@app.get("/v1/storage/files/{fid}/url")
+async def file_url(fid: str, expires: int = 900, a=Depends(auth.require("storage"))):
+    u = await asyncio.to_thread(storage.sign, a["aid"], fid, min(max(expires, 60), 86400))
+    if not u: raise HTTPException(404, "File not found")
+    auth.meter(a["aid"], "storage")
+    return {"url": u, "expires_in": expires}
+
+class PresignIn(BaseModel):
+    name: str
+    content_type: str = "application/octet-stream"
+
+@app.post("/v1/storage/presign")
+async def presign(b: PresignIn, a=Depends(auth.require("storage"))):
+    auth.meter(a["aid"], "storage")
+    return await asyncio.to_thread(storage.presign_upload, a["aid"], b.name, b.content_type)
+
+@app.delete("/v1/storage/files/{fid}")
+async def rm(fid: str, a=Depends(auth.require("storage"))):
+    if not await asyncio.to_thread(storage.delete, a["aid"], fid): raise HTTPException(404, "File not found")
+    return {"deleted": fid}
+
+# ───────────────────────── database
+class SqlIn(BaseModel):
+    sql: str
+    args: list = []
+
+@app.post("/v1/database/query")
+async def sql(b: SqlIn, a=Depends(auth.require("database"))):
+    out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args)
+    auth.meter(a["aid"], "database", max(1, len(out["rows"])))
+    return out
+
+@app.get("/v1/database/tables")
+async def tables(a=Depends(auth.require("database"))):
+    auth.meter(a["aid"], "database")
+    return {"tables": await asyncio.to_thread(tenant.tables, a["aid"])}
+
+# ───────────────────────── memory
+class MemIn(BaseModel):
+    value: object
+    ttl: int | None = None
+
+@app.put("/v1/memory/{key:path}")
+async def mem_put(key: str, b: MemIn, a=Depends(auth.require("memory"))):
+    await asyncio.to_thread(memory.put, a["aid"], key, b.value, b.ttl); auth.meter(a["aid"], "memory")
+    return {"ok": True, "key": key}
+
+@app.get("/v1/memory/{key:path}")
+async def mem_get(key: str, a=Depends(auth.require("memory"))):
+    v = await asyncio.to_thread(memory.get, a["aid"], key); auth.meter(a["aid"], "memory")
+    if v is None: raise HTTPException(404, "Key not found or expired")
+    return {"key": key, "value": v}
+
+@app.delete("/v1/memory/{key:path}")
+async def mem_del(key: str, a=Depends(auth.require("memory"))):
+    await asyncio.to_thread(memory.delete, a["aid"], key); return {"deleted": key}
+
+@app.get("/v1/memory")
+async def mem_keys(prefix: str = "", a=Depends(auth.require("memory"))):
+    return {"keys": await asyncio.to_thread(memory.keys, a["aid"], prefix)}
+
+# ───────────────────────── vector
+class VecItem(BaseModel):
+    id: str | None = None
+    text: str
+    meta: dict = {}
+
+class VecUp(BaseModel):
+    collection: str
+    items: list[VecItem]
+
+class VecQ(BaseModel):
+    collection: str
+    query: str
+    top_k: int = 5
+
+@app.post("/v1/vector/upsert")
+async def v_up(b: VecUp, a=Depends(auth.require("vector"))):
+    if len(b.items) > 200: raise HTTPException(400, "Up to 200 items per call")
+    n = await vector.upsert(a["aid"], b.collection, [i.model_dump() for i in b.items]); auth.meter(a["aid"], "vector", n)
+    return {"upserted": n}
+
+@app.post("/v1/vector/query")
+async def v_q(b: VecQ, a=Depends(auth.require("vector"))):
+    auth.meter(a["aid"], "vector")
+    return {"matches": await vector.query(a["aid"], b.collection, b.query, min(b.top_k, 50))}
+
+@app.get("/v1/vector/collections")
+async def v_cols(a=Depends(auth.require("vector"))): return {"collections": vector.collections(a["aid"])}
+
+# ───────────────────────── jobs
+class JobIn(BaseModel):
+    kind: str
+    payload: dict
+    delay: int = 0
+
+@app.post("/v1/jobs")
+async def job_new(b: JobIn, a=Depends(auth.require("jobs"))):
+    if b.kind not in ("webhook", "email", "echo"): raise HTTPException(400, "kind must be webhook, email or echo")
+    auth.meter(a["aid"], "jobs")
+    return {"id": jobs.enqueue(a["aid"], b.kind, b.payload, min(b.delay, 86400 * 7)), "status": "queued"}
+
+@app.get("/v1/jobs")
+async def job_list(a=Depends(auth.require("jobs"))): return {"jobs": jobs.listing(a["aid"])}
+
+@app.get("/v1/jobs/{jid}")
+async def job_get(jid: str, a=Depends(auth.require("jobs"))):
+    j = jobs.get(a["aid"], jid)
+    if not j: raise HTTPException(404, "Job not found")
+    return j
+
+# ───────────────────────── compute
+class RunIn(BaseModel):
+    language: str = "python"
+    code: str
+    stdin: str = ""
+    timeout: int = 8
+
+@app.post("/v1/compute/run")
+async def c_run(b: RunIn, a=Depends(auth.require("compute"))):
+    auth.meter(a["aid"], "compute")
+    return await compute.run(b.language, b.code, b.stdin, b.timeout)
+
+# ───────────────────────── network
+class FetchIn(BaseModel):
+    url: str
+    method: str = "GET"
+    headers: dict | None = None
+    body: object | None = None
+
+@app.post("/v1/network/fetch")
+async def n_fetch(b: FetchIn, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    try: return await network.fetch(b.url, b.method, b.headers, b.body)
+    except network.Blocked as e: raise HTTPException(400, str(e))
+
+@app.get("/v1/network/dns")
+async def n_dns(name: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network"); return await network.dns(name)
+
+@app.post("/v1/network/inbox")
+async def inbox_new(a=Depends(auth.require("network"))):
+    iid = network.inbox_create(a["aid"]); auth.meter(a["aid"], "network")
+    return {"id": iid, "url": f"{config.PUBLIC_URL}/hook/{iid}", "expires_in_days": 7}
+
+@app.get("/v1/network/inbox/{iid}")
+async def inbox_get(iid: str, a=Depends(auth.require("network"))):
+    return {"messages": network.inbox_read(a["aid"], iid)}
+
+@app.api_route("/hook/{iid}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def hook(iid: str, request: Request):
+    body = (await request.body())[:20000].decode(errors="replace")
+    ok = network.inbox_capture(iid, {"t": int(time.time()), "method": request.method, "query": dict(request.query_params),
+                                     "headers": {k: v for k, v in list(request.headers.items())[:30]}, "body": body})
+    if not ok: raise HTTPException(404, "Unknown inbox")
+    return {"received": True}
+
+# ───────────────────────── AI (OpenAI-compatible)
+@app.get("/v1/models")
+async def models(): return {"object": "list", "data": ai.MODELS}
+
+@app.post("/v1/chat/completions")
+async def chat(request: Request, a=Depends(auth.require("ai"))):
+    body = await request.json()
+    cap = plans.limits(a["plan"])["ai_tokens_month"]
+    used = db.one("SELECT COALESCE(SUM(units),0) n FROM usage WHERE account_id=? AND service='ai_tokens' AND day>=?", [a["aid"], auth.today()[:8] + "01"])["n"]
+    if used >= cap: raise HTTPException(402, "Monthly AI token allowance reached. Upgrade your plan.")
+    auth.meter(a["aid"], "ai")
+    if body.get("stream"):
+        return StreamingResponse(ai.stream(body), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    try: d = await ai.chat(body)
+    except RuntimeError as e: raise HTTPException(502, f"No model answered: {e}")
+    auth.meter(a["aid"], "ai_tokens", (d.get("usage") or {}).get("total_tokens", 0))
+    return d
+
+@app.post("/v1/audio/transcriptions")
+async def stt(file: UploadFile = File(...), a=Depends(auth.require("ai"))):
+    auth.meter(a["aid"], "ai"); return await ai.transcribe(file.filename or "audio", await file.read())
+
+class EmbIn(BaseModel):
+    input: list[str] | str
+
+@app.post("/v1/embeddings")
+async def embeddings(b: EmbIn, a=Depends(auth.require("ai"))):
+    texts = [b.input] if isinstance(b.input, str) else b.input
+    auth.meter(a["aid"], "ai")
+    return {"object": "list", "data": [{"object": "embedding", "index": i, "embedding": e} for i, e in enumerate(await ai.embed(texts))], "model": "stew-embed-1"}
+
+# ───────────────────────── billing
+class CheckoutIn(BaseModel):
+    plan: str
+    annual: bool = False
+
+@app.post("/v1/billing/checkout")
+async def checkout(b: CheckoutIn, a=Depends(auth.require("keys"))):
+    return await billing.checkout(a, b.plan, b.annual)
+
+@app.post("/v1/billing/webhook")
+async def pay_hook(request: Request):
+    raw = await request.body()
+    if not billing.verify_signature(raw, request.headers.get("x-paystack-signature", "")):
+        raise HTTPException(401, "Bad signature")
+    ev = json.loads(raw)
+    if ev.get("event") == "charge.success":
+        await billing.activate(ev["data"]["reference"])
+    return {"ok": True}
+
+@app.get("/v1/billing/verify/{ref}")
+async def pay_verify(ref: str):
+    r = await billing.activate(ref)
+    if not r: raise HTTPException(404, "Payment not found or not successful")
+    return r
+
+# ───────────────────────── MCP (Claude Code, Cursor, Stew agents)
+from .mcp import router as mcp_router
+app.include_router(mcp_router)
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.main:app", host="0.0.0.0", port=config.PORT, workers=1, log_level="warning", access_log=False)

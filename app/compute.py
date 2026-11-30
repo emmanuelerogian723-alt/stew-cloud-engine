@@ -1,0 +1,34 @@
+"""Stew Compute: run short code snippets in an isolated subprocess with hard CPU, memory and time limits."""
+import asyncio, os, resource, sys, tempfile, textwrap
+
+LANGS = {"python": [sys.executable, "-I", "-S"], "javascript": ["node"], "bash": ["bash", "--noprofile", "--norc"]}
+EXT = {"python": ".py", "javascript": ".js", "bash": ".sh"}
+
+def _limits():
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+    resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NPROC, (32, 32))
+
+async def run(language: str, code: str, stdin: str = "", timeout: int = 8) -> dict:
+    language = language.lower()
+    if language not in LANGS: raise ValueError(f"Language must be one of {', '.join(LANGS)}")
+    if len(code) > 50_000: raise ValueError("Code is limited to 50KB")
+    timeout = max(1, min(int(timeout), 15))
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "main" + EXT[language])
+        open(path, "w").write(code)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": d, "TMPDIR": d, "LANG": "C.UTF-8"}
+        try:
+            p = await asyncio.create_subprocess_exec(*LANGS[language], path, cwd=d, env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                preexec_fn=_limits)
+        except FileNotFoundError:
+            raise ValueError(f"{language} is not installed on this node")
+        try:
+            out, err = await asyncio.wait_for(p.communicate(stdin.encode()), timeout)
+            return {"exit_code": p.returncode, "stdout": out.decode(errors="replace")[:20000],
+                    "stderr": err.decode(errors="replace")[:8000], "timed_out": False}
+        except asyncio.TimeoutError:
+            p.kill()
+            return {"exit_code": -9, "stdout": "", "stderr": f"Killed after {timeout}s", "timed_out": True}
