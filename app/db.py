@@ -70,8 +70,41 @@ SCHEMA = [
       emb TEXT, PRIMARY KEY(account_id, collection, id))""",
  """CREATE TABLE IF NOT EXISTS tenant_dbs(
       account_id TEXT, name TEXT, created_at INTEGER, PRIMARY KEY(account_id, name))""",
+ # ---- console: real sign in, sessions, product subscriptions, activity
+ """CREATE TABLE IF NOT EXISTS sessions(
+      id TEXT PRIMARY KEY, account_id TEXT, token_hash TEXT UNIQUE,
+      created_at INTEGER, expires INTEGER, ua TEXT)""",
+ """CREATE INDEX IF NOT EXISTS sessions_acct ON sessions(account_id)""",
+ """CREATE TABLE IF NOT EXISTS products(
+      account_id TEXT, product TEXT, enabled_at INTEGER, config TEXT,
+      PRIMARY KEY(account_id, product))""",
+ """CREATE TABLE IF NOT EXISTS events(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT, kind TEXT,
+      detail TEXT, ts INTEGER)""",
+ """CREATE INDEX IF NOT EXISTS events_acct ON events(account_id, ts)""",
 ]
+
+# Columns added after the first release. Applied idempotently so old accounts keep working.
+MIGRATIONS = [
+    ("accounts", "password_hash", "TEXT"),
+    ("accounts", "marketing", "INTEGER DEFAULT 1"),
+    ("accounts", "verified", "INTEGER DEFAULT 0"),
+    ("accounts", "last_login", "INTEGER"),
+    ("accounts", "avatar", "TEXT"),
+]
+
+def _columns(table: str) -> set:
+    try:
+        return {r["name"] for r in rows(f"PRAGMA table_info({table})")}
+    except Exception:
+        return set()
 
 def init():
     for s in SCHEMA:
         run(s)
+    for table, col, decl in MIGRATIONS:
+        if col not in _columns(table):
+            try:
+                run(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            except Exception as e:
+                print("migration skip", table, col, str(e)[:80])

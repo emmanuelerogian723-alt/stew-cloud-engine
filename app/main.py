@@ -358,6 +358,56 @@ async def pay_verify(ref: str):
 from .mcp import router as mcp_router
 app.include_router(mcp_router)
 
+
+# ───────────────────────── console (real accounts, sign in, products)
+from .console import router as console_router
+app.include_router(console_router)
+
+BUILD = "2026-11-30.1"
+
+@app.get("/v1/version")
+def version():
+    return {"name": "Stew Cloud", "version": "1.2.0", "build": BUILD,
+            "products": plans.PRODUCT_IDS}
+
+# ───────────────────────── operator endpoints (ADMIN_SECRET only)
+def _admin(request: Request):
+    if not config.ADMIN_SECRET or request.headers.get("x-admin-secret", "") != config.ADMIN_SECRET:
+        raise HTTPException(401, "Operator secret required")
+
+class CampaignIn(BaseModel):
+    subject: str
+    title: str
+    body: str
+    cta_label: str = "Open Stew Cloud"
+    cta_url: str = "https://stew-cloud.vercel.app"
+    dry_run: bool = False
+
+@app.post("/v1/admin/campaign")
+async def campaign(b: CampaignIn, request: Request):
+    _admin(request)
+    people = db.rows("SELECT email,name FROM accounts WHERE COALESCE(marketing,1)=1 ORDER BY created_at DESC LIMIT 5000")
+    if b.dry_run:
+        return {"would_send": len(people), "sample": [p["email"] for p in people[:5]]}
+    sent, failed = 0, []
+    for p in people:
+        r = await mail.send(p["email"], b.subject, mail.marketing(p.get("name") or "", p["email"], b.title, b.body, b.cta_label, b.cta_url))
+        if r.get("status", 200) < 400: sent += 1
+        else: failed.append(p["email"])
+    return {"sent": sent, "failed": len(failed), "failed_sample": failed[:5]}
+
+@app.get("/v1/admin/stats")
+def admin_stats(request: Request):
+    _admin(request)
+    acc = db.one("SELECT COUNT(*) accounts FROM accounts")["accounts"]
+    files = db.one("SELECT COUNT(*) files, COALESCE(SUM(size),0) bytes FROM files")
+    prod = db.rows("SELECT product, COUNT(*) n FROM products GROUP BY product")
+    plans_count = db.rows("SELECT plan, COUNT(*) n FROM accounts GROUP BY plan")
+    return {"accounts": acc, "files": files["files"], "storage_bytes": files["bytes"],
+            "products_enabled": prod, "plans": plans_count,
+            "build": BUILD}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=config.PORT, workers=1, log_level="warning", access_log=False)
