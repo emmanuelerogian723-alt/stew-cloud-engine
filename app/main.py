@@ -161,6 +161,17 @@ async def rm(fid: str, a=Depends(auth.require("storage"))):
     if not await asyncio.to_thread(storage.delete, a["aid"], fid): raise HTTPException(404, "File not found")
     return {"deleted": fid}
 
+
+@app.get("/v1/storage/files/{fid}/download")
+async def download(fid: str, a=Depends(auth.require("storage"))):
+    """Same file, served from our domain. No third-party storage host in the URL."""
+    got = await asyncio.to_thread(storage.open_stream, a["aid"], fid)
+    if not got:
+        raise HTTPException(404, "File not found")
+    auth.meter(a["aid"], "storage")
+    return StreamingResponse(got["body"], media_type=got["ctype"],
+                             headers={"Content-Disposition": f'inline; filename="{got["name"]}"'})
+
 # ───────────────────────── database
 class SqlIn(BaseModel):
     sql: str
@@ -395,6 +406,27 @@ async def campaign(b: CampaignIn, request: Request):
         if r.get("status", 200) < 400: sent += 1
         else: failed.append(p["email"])
     return {"sent": sent, "failed": len(failed), "failed_sample": failed[:5]}
+
+
+@app.get("/v1/admin/capacity")
+def capacity(request: Request):
+    """What the platform can hold right now, in plain numbers."""
+    _admin(request)
+    accounts = db.one("SELECT COUNT(*) n FROM accounts")["n"]
+    files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files")
+    by_plan = db.rows("SELECT plan, COUNT(*) n FROM accounts GROUP BY plan")
+    committed = 0
+    for r in by_plan:
+        committed += r["n"] * plans.limits(r["plan"])["storage_mb"]
+    quota_gb = float(os.environ.get("STORAGE_QUOTA_GB", "10"))
+    quota = quota_gb * 1000
+    return {"accounts": accounts, "plans": by_plan,
+            "files": files["n"], "bytes_used": files["b"],
+            "mb_used": round(files["b"] / 1e6, 2),
+            "bucket_quota_mb": quota, "bucket_headroom_mb": round(quota - files["b"] / 1e6, 2),
+            "committed_allowance_mb": committed,
+            "free_accounts_at_full_quota": int(quota / plans.limits("free")["storage_mb"]),
+            "build": BUILD}
 
 @app.get("/v1/admin/stats")
 def admin_stats(request: Request):

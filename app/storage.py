@@ -55,3 +55,11 @@ def delete(account_id: str, file_id: str) -> bool:
 
 def used_bytes(account_id: str) -> int:
     return db.one("SELECT COALESCE(SUM(size),0) n FROM files WHERE account_id=?", [account_id])["n"]
+
+def open_stream(account_id: str, file_id: str):
+    """Stream a stored object through our own domain instead of a provider URL."""
+    row = db.one("SELECT name, ctype, r2_key FROM files WHERE id=? AND account_id=?", [file_id, account_id])
+    if not row:
+        return None
+    obj = client().get_object(Bucket=config.R2_BUCKET, Key=row["r2_key"])
+    return {"body": obj["Body"], "ctype": row["ctype"] or "application/octet-stream", "name": row["name"]}
