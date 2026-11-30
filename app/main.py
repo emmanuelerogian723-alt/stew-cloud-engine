@@ -361,3 +361,25 @@ app.include_router(mcp_router)
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=config.PORT, workers=1, log_level="warning", access_log=False)
+
+# ---------------------------------------------------------------- vault (GitHub as a database)
+from .gitstore import router as vault_router
+app.include_router(vault_router)
+
+
+@app.get("/v1/dashboard")
+async def dashboard(a=Depends(auth.require("keys"))):
+    """Everything the console needs in one fast call."""
+    today_used = db.one("SELECT COUNT(*) n FROM usage WHERE account_id=? AND day=?",
+                        [a["aid"], auth.today()])["n"]
+    by_service = db.rows("""SELECT service, SUM(units) units FROM usage
+                            WHERE account_id=? AND day=? GROUP BY service ORDER BY units DESC""",
+                         [a["aid"], auth.today()])
+    keys = db.rows("SELECT id,label,scopes,created_at,last_used,revoked FROM api_keys WHERE account_id=? ORDER BY created_at DESC", [a["aid"]])
+    files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id=?", [a["aid"]])
+    jobs = db.rows("SELECT status, COUNT(*) n FROM jobs WHERE account_id=? GROUP BY status", [a["aid"]])
+    limit = plans.limits(a["plan"])
+    return {"account": {"id": a["aid"], "email": a["email"], "plan": a["plan"]},
+            "usage": {"today": today_used, "limit": limit["calls_day"], "by_service": by_service},
+            "keys": keys, "storage": {"files": files["n"], "bytes": files["b"]},
+            "jobs": jobs, "limits": limit, "engine": {"version": "1.1.0", "region": "fra"}}
