@@ -152,3 +152,10 @@ def console_account(request: Request) -> dict:
         request.state.acct = s
         return s
     return current(request)
+
+def optional_key(request: Request) -> dict:
+    """Authenticate if a key is present, otherwise continue anonymously (used by share links)."""
+    raw = bearer(request)
+    if not raw:
+        return {"aid": None}
+    return current(request)

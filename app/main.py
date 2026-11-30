@@ -1,5 +1,5 @@
 """Stew Cloud engine. One API, one key, every service."""
-import asyncio, json, os, time, secrets, hmac
+import asyncio, json, os, time, secrets, hmac, hashlib
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -162,9 +162,30 @@ async def rm(fid: str, a=Depends(auth.require("storage"))):
     return {"deleted": fid}
 
 
+
+def _share_sig(fid: str, exp: int) -> str:
+    return hmac.new((config.ADMIN_SECRET or "stew").encode(), f"{fid}|{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+
+class ShareIn(BaseModel):
+    expires: int = 900
+
+@app.post("/v1/storage/files/{fid}/share")
+async def share(fid: str, b: ShareIn, a=Depends(auth.require("storage"))):
+    """A short-lived public link served from our own domain, no provider host in it."""
+    exp = int(time.time()) + min(max(b.expires, 60), 86400)
+    return {"path": f"/v1/storage/files/{fid}/download?exp={exp}&sig={_share_sig(fid, exp)}",
+            "expires_in": exp - int(time.time())}
+
 @app.get("/v1/storage/files/{fid}/download")
-async def download(fid: str, a=Depends(auth.require("storage"))):
-    """Same file, served from our domain. No third-party storage host in the URL."""
+async def download(fid: str, exp: int = 0, sig: str = "", a=Depends(auth.optional_key)):
+    """Same file, served from our domain. Either a Stew key or a short-lived share link."""
+    if sig:
+        if exp < int(time.time()) or not hmac.compare_digest(sig, _share_sig(fid, exp)):
+            raise HTTPException(401, "This link has expired")
+        row = db.one("SELECT account_id FROM files WHERE id=?", [fid])
+        if not row:
+            raise HTTPException(404, "File not found")
+        a = {"aid": row["account_id"]}
     got = await asyncio.to_thread(storage.open_stream, a["aid"], fid)
     if not got:
         raise HTTPException(404, "File not found")
