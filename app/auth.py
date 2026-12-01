@@ -131,6 +131,11 @@ def require(service: str):
         scopes = (row["scopes"] or "*").split(",")
         if "*" not in scopes and service not in scopes:
             raise HTTPException(403, f"This key is not scoped for '{service}'")
+        # a disabled product refuses calls, so the console toggles mean something
+        if service in getattr(plans, "PRODUCT_IDS", ()):
+            enabled = db.one("SELECT 1 x FROM products WHERE account_id=? AND product=?", [row["aid"], service])
+            if not enabled:
+                raise HTTPException(403, f"Stew {service.title()} is turned off for this account. Turn it on in the console, then retry.")
         limit = plans.limits(row["plan"])["calls_day"]
         used = db.one("SELECT COUNT(*) n FROM usage WHERE account_id=? AND day=?",
                       [row["aid"], today()])["n"]
