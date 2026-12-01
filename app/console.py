@@ -97,8 +97,12 @@ def products():
 
 # ───────────────────────── console
 def _account(a) -> dict:
-    row = db.one("SELECT id,email,name,plan,created_at,marketing,last_login FROM accounts WHERE id=?", [a["aid"]]) or {}
+    try:
+        row = db.one("SELECT id,email,name,company,use_case,phone,plan,created_at,marketing,last_login FROM accounts WHERE id=?", [a["aid"]]) or {}
+    except Exception:
+        row = db.one("SELECT id,email,name,plan,created_at,marketing,last_login FROM accounts WHERE id=?", [a["aid"]]) or {}
     return {"id": a["aid"], "email": a["email"], "name": row.get("name"),
+            "company": row.get("company"), "use_case": row.get("use_case"), "phone": row.get("phone"),
             "plan": a.get("plan") or row.get("plan") or "free",
             "created_at": row.get("created_at"), "marketing": row.get("marketing", 1)}
 

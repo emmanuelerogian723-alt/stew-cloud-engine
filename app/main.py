@@ -505,3 +505,8 @@ async def dashboard(a=Depends(auth.require("keys"))):
             "usage": {"today": today_used, "limit": limit["calls_day"], "by_service": by_service},
             "keys": keys, "storage": {"files": files["n"], "bytes": files["b"]},
             "jobs": jobs, "limits": limit, "engine": {"version": "1.1.0", "region": "fra"}}
+
+# ---------------------------------------------------------------- profile
+from .profile import router as profile_router, ensure_columns
+ensure_columns()
+app.include_router(profile_router)
