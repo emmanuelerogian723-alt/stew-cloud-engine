@@ -156,7 +156,14 @@ async def overview(a=Depends(auth.console_account)):
                       "calls_today": u.get("calls", 0), "units_today": round(u.get("units", 0), 2),
                       "usage": extra})
 
-    activity = db.rows("SELECT kind,detail,ts FROM events WHERE account_id=? ORDER BY ts DESC LIMIT 12", [aid])
+    # activity = console events plus real product calls, newest first
+    events = db.rows("SELECT kind, detail, ts FROM events WHERE account_id=? ORDER BY ts DESC LIMIT 10", [aid])
+    calls = db.rows("""SELECT service, COUNT(*) n, MAX(ts) ts FROM usage WHERE account_id=?
+                       GROUP BY service ORDER BY ts DESC LIMIT 8""", [aid])
+    merged = [{"kind": e["kind"], "detail": e["detail"], "ts": e["ts"]} for e in events]
+    merged += [{"kind": f"{c['service']} call", "detail": f"{c['n']} today", "ts": c["ts"]} for c in calls]
+    merged.sort(key=lambda x: x["ts"] or 0, reverse=True)
+    activity = merged[:12]
     return {"account": _account(a), "plan": {"id": a["plan"], **plans.PLANS.get(a["plan"], plans.PLANS["free"])},
             "limits": lim, "usage": {"today_calls": today_calls, "limit_calls": lim["calls_day"],
                                      "by_service": by_service, "series": series},
