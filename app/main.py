@@ -21,6 +21,10 @@ async def lifespan(app):
 
 app = FastAPI(title="Stew Cloud", version="1.0.0", lifespan=lifespan,
               description="One API for storage, database, compute, memory, AI, vector, jobs and network.")
+
+# literal feature paths must be registered before /{id} routes
+from .features import router as features_router  # noqa: E402
+app.include_router(features_router)
 app.add_middleware(GZipMiddleware, minimum_size=800)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-Stew-Ms", "X-RateLimit-Remaining"], max_age=86400)
@@ -392,8 +396,6 @@ from .providers import router as providers_router
 app.include_router(providers_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
-from .features import router as features_router
-app.include_router(features_router)
 from .gateway import router as gateway_router
 app.include_router(gateway_router)
 app.include_router(mcp_router)
