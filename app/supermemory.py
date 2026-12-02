@@ -40,11 +40,17 @@ def recall(aid: str, ns: str, query: str, top_k: int = 5) -> list[dict]:
         age_days = max(0, (now - (r["updated"] or now)) / 86400)
         recency = 1 / (1 + age_days / 7)
         score = round(0.6 * overlap + 0.25 * (float(r["importance"] or 3) / 5) + 0.15 * recency, 4)
-        if q and overlap == 0 and float(r["importance"] or 3) < 5:
+        if q and overlap == 0 and float(r["importance"] or 3) < 4:
             continue
         out.append({"id": r["id"], "content": body, "tags": json.loads(r["tags"] or "[]"),
                     "importance": r["importance"], "score": score, "age_days": round(age_days, 1)})
     out.sort(key=lambda x: x["score"], reverse=True)
+    if not out:
+        # nothing matched the words: still hand back the strongest memories so the agent keeps context
+        for r in sorted(rows, key=lambda x: (-float(x["importance"] or 3), -(x["updated"] or 0)))[:3]:
+            out.append({"id": r["id"], "content": r["content"], "tags": json.loads(r["tags"] or "[]"),
+                        "importance": r["importance"], "score": 0.0,
+                        "age_days": round(max(0, (now - (r["updated"] or now)) / 86400), 1)})
     if out:
         db.run("UPDATE mem_super SET hits=COALESCE(hits,0)+1 WHERE id IN (%s)" % ",".join("?" * len(out)),
                [x["id"] for x in out[:10]])
