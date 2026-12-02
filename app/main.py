@@ -492,7 +492,7 @@ def admin_stats(request: Request):
 
 
 # ───────────────────────── Super Memory (agent brain)
-from . import supermemory, net as netmod
+from . import supermemory, net as netmod, workspace
 
 class SuperRemember(BaseModel):
     namespace: str = "default"
@@ -578,6 +578,82 @@ async def db_export(b: ExportIn, a=Depends(auth.require("database"))):
     csv_text = await asyncio.to_thread(db.export_csv, a["aid"], b.table)
     return PlainTextResponse(csv_text, media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{b.table}.csv"'})
+
+
+
+# ───────────────────────── network suite: resolver, ports, TLS, signed proxy
+class ProxyIn(BaseModel):
+    url: str
+    expires: int = 900
+
+@app.get("/v1/network/resolve")
+async def net_resolve(name: str, type: str = "A", a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(netmod.resolve, name, type)
+
+@app.get("/v1/network/port")
+async def net_port(host: str, port: int, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(netmod.port, host, port)
+
+@app.get("/v1/network/tls")
+async def net_tls(host: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(netmod.tls, host)
+
+@app.post("/v1/network/proxy-token")
+async def net_proxy_token(b: ProxyIn, a=Depends(auth.require("network"))):
+    if not b.url.startswith(("http://", "https://")):
+        raise HTTPException(400, "url must start with http:// or https://")
+    exp = int(time.time()) + max(60, min(b.expires, 86400))
+    sig = _share_sig("proxy:" + b.url, exp)
+    return {"path": f"/v1/network/proxy?url={b.url}&exp={exp}&sig={sig}", "expires": exp}
+
+@app.get("/v1/network/proxy")
+async def net_proxy(url: str, exp: int, sig: str):
+    if exp < int(time.time()):
+        raise HTTPException(410, "This proxy link expired")
+    if not hmac.compare_digest(sig, _share_sig("proxy:" + url, exp)):
+        raise HTTPException(401, "Bad proxy signature")
+    return await asyncio.to_thread(netmod.fetch, url)
+
+# ───────────────────────── sandbox with a persistent workspace
+class WsRun(BaseModel):
+    language: str = "python"
+    code: str
+    stdin: str = ""
+    timeout: int = 8
+
+@app.post("/v1/compute/workspace/run")
+async def ws_run(b: WsRun, a=Depends(auth.require("compute"))):
+    auth.meter(a["aid"], "compute")
+    return await workspace.run(a["aid"], b.language, b.code, b.stdin, b.timeout)
+
+@app.get("/v1/compute/workspace")
+async def ws_list(a=Depends(auth.require("compute"))):
+    return {"files": await asyncio.to_thread(workspace.list_files, a["aid"])}
+
+@app.delete("/v1/compute/workspace/{path:path}")
+async def ws_del(path: str, a=Depends(auth.require("compute"))):
+    return await asyncio.to_thread(workspace.delete, a["aid"], path)
+
+# ───────────────────────── live monitor for the workspace
+@app.get("/v1/console/monitor")
+async def monitor(a=Depends(auth.console_account)):
+    t0 = time.time()
+    usage = db.rows("SELECT service, SUM(units) u FROM usage WHERE account_id=? AND day=? GROUP BY service",
+                    [a["aid"], time.strftime("%Y-%m-%d")])
+    db.one("SELECT 1 x")
+    lat = round((time.time() - t0) * 1000, 1)
+    files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id=?", [a["aid"]])
+    jobs = db.rows("SELECT status, COUNT(*) n FROM jobs WHERE account_id=? GROUP BY status", [a["aid"]])
+    keys = db.one("SELECT COUNT(*) n FROM api_keys WHERE account_id=? AND revoked=0", [a["aid"]])["n"]
+    return {"at": int(time.time()), "db_latency_ms": lat,
+            "services": {r["service"]: r["u"] for r in usage},
+            "storage": {"files": files["n"], "bytes": files["b"]},
+            "jobs": {r["status"]: r["n"] for r in jobs}, "keys": keys,
+            "products": db.rows("SELECT product, enabled_at FROM products WHERE account_id=?", [a["aid"]]),
+            "uptime_s": round(time.time() - START), "version": "1.2.0"}
 
 
 if __name__ == "__main__":

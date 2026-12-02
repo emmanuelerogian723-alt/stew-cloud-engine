@@ -44,3 +44,43 @@ def fetch(url: str, limit: int = 20000) -> dict:
     body = r.text[:limit]
     return {"url": str(r.url), "status": r.status_code, "headers": dict(list(r.headers.items())[:12]),
             "bytes": len(r.content), "body": body}
+
+
+# ── resolver, ports, TLS and the signed proxy ─────────────────────────────
+import socket as _socket, ssl as _ssl, datetime as _dt
+
+DOH = "https://cloudflare-dns.com/dns-query"
+
+def resolve(name: str, rtype: str = "A") -> dict:
+    rtype = rtype.upper()
+    if rtype not in ("A", "AAAA", "MX", "TXT", "CNAME", "NS"):
+        raise ValueError("type must be A, AAAA, MX, TXT, CNAME or NS")
+    with httpx.Client(timeout=8) as c:
+        r = c.get(DOH, params={"name": name, "type": rtype}, headers={"accept": "application/dns-json"})
+    if r.status_code != 200:
+        raise ValueError(f"resolver said {r.status_code}")
+    d = r.json()
+    ans = [{"type": a.get("type"), "ttl": a.get("TTL"), "data": a.get("data")} for a in d.get("Answer", [])]
+    return {"name": name, "type": rtype, "answers": ans, "status": d.get("Status")}
+
+def port(host: str, p: int) -> dict:
+    p = int(p)
+    if not (1 <= p <= 65535): raise ValueError("port out of range")
+    t0 = time.time()
+    try:
+        with _socket.create_connection((host, p), timeout=4):
+            return {"host": host, "port": p, "open": True, "ms": round((time.time()-t0)*1000, 1)}
+    except Exception as e:
+        return {"host": host, "port": p, "open": False, "error": str(e)[:80], "ms": round((time.time()-t0)*1000, 1)}
+
+def tls(host: str) -> dict:
+    ctx = _ssl.create_default_context()
+    with _socket.create_connection((host, 443), timeout=6) as s, ctx.wrap_socket(s, server_hostname=host) as ss:
+        cert = ss.getpeercert()
+        exp = _dt.datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z")
+        issuer = dict(x[0] for x in cert["issuer"])
+        return {"host": host, "issuer": issuer.get("organizationName", ""),
+                "expires": exp.strftime("%Y-%m-%d"),
+                "days_left": (exp - _dt.datetime.utcnow()).days,
+                "san": [v for k, v in cert.get("subjectAltName", [])][:12],
+                "tls": ss.version()}
