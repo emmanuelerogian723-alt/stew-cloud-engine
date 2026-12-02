@@ -20,3 +20,10 @@ SITE_URL      = env("SITE_URL", "https://stewcloud.vercel.app")
 ADMIN_SECRET  = env("STEW_ADMIN_SECRET")
 PUBLIC_URL    = env("PUBLIC_URL", "https://stew-cloud-engine.onrender.com")
 PORT          = int(env("PORT", "10000"))
+
+# provider control plane
+RENDER_KEY        = env("RENDER_API_KEY")
+RENDER_SERVICE_ID = env("RENDER_SERVICE_ID", "srv-dc6l6bijnfac73al20qg")
+VERCEL_KEY        = env("VERCEL_TOKEN")
+GITHUB_TOKEN      = env("GITHUB_TOKEN")
+GITHUB_VAULT_REPO = env("GITHUB_VAULT_REPO")

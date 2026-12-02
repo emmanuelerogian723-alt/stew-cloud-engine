@@ -388,6 +388,8 @@ async def pay_verify(ref: str):
 
 # ───────────────────────── MCP (Claude Code, Cursor, Stew agents)
 from .mcp import router as mcp_router
+from .providers import router as providers_router
+app.include_router(providers_router)
 app.include_router(mcp_router)
 
 
