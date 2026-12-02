@@ -163,3 +163,14 @@ def check_provider(pid: str, a=Depends(auth.console_account)):
         raise HTTPException(404, "No such provider")
     _CACHE.pop(pid, None)
     return _run(p)
+
+@router.get("/v1/providers/public")
+def public_providers():
+    """Status-page view: no credentials, no env names, no account data."""
+    items = []
+    for p in PROVIDERS:
+        r = _run(p)
+        items.append({"id": r["id"], "name": r["name"], "category": r["category"], "region": r["region"],
+                      "status": r["status"], "detail": r["detail"], "latency_ms": r["latency_ms"],
+                      "checked_at": r["checked_at"]})
+    return {"providers": items, "checked_at": int(time.time())}
