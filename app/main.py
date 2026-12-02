@@ -392,6 +392,10 @@ from .providers import router as providers_router
 app.include_router(providers_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
+from .features import router as features_router
+app.include_router(features_router)
+from .gateway import router as gateway_router
+app.include_router(gateway_router)
 app.include_router(mcp_router)
 
 
