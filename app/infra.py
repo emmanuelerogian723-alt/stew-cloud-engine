@@ -69,14 +69,14 @@ def _compute():
 
     try:
         n, b = _r2_bytes()
-        add("r2", "Object storage", "objects", "auto", b, 10 * GB,
+        add("objects", "Object storage", "objects", "auto", b, 10 * GB,
             f"{n} objects. 10 GB free allowance, zero egress.")
     except Exception as e:
         errs["r2"] = str(e)[:80]
     try:
         t = _turso()
         if t:
-            add("sql", "Edge SQL", "database", ",".join(t["regions"]) or "unknown", t["used"],
+            add("sql", "Database", "database", ",".join(t["regions"]) or "unknown", t["used"],
                 t["quota"], f"{t['databases']} database on the {t['plan']} plan.")
     except Exception as e:
         errs["turso"] = str(e)[:80]
@@ -125,7 +125,7 @@ REGIONS = [
 
 
 def _neutral_stacks(d: dict) -> dict:
-    label = {"r2": "Object storage", "sql": "Database", "vault": "Versioned documents", "pg": "Relational database"}
+    label = {"objects": "Object storage", "sql": "Database", "vault": "Versioned documents", "pg": "Relational database"}
     out = []
     for x in d["stacks"]:
         out.append({"id": x["id"], "name": label.get(x["id"], "Storage"), "kind": x["kind"], "region": "managed",
