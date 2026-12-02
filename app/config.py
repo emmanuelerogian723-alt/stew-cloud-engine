@@ -32,3 +32,6 @@ GITHUB_VAULT_REPO = env("GITHUB_VAULT_REPO")
 NEON_TOKEN      = env("NEON_API_TOKEN")
 TURSO_PLATFORM  = env("TURSO_API_TOKEN")
 PRISMA_TOKEN    = env("PRISMA_SERVICE_TOKEN")
+
+# accounts allowed to see provider-level detail
+OWNER_EMAILS = [e.strip().lower() for e in env("OWNER_EMAILS", "emmanuelerogian723@gmail.com").split(",") if e.strip()]

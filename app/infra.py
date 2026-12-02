@@ -7,6 +7,7 @@ measured it is returned as null with the reason.
 import time, json, urllib.request
 from fastapi import APIRouter, Depends
 from . import auth, config, db
+from .providers import is_owner
 
 router = APIRouter()
 _C: dict = {}
@@ -123,11 +124,34 @@ REGIONS = [
 ]
 
 
+def _neutral_stacks(d: dict) -> dict:
+    label = {"r2": "Object storage", "sql": "Database", "vault": "Versioned documents", "pg": "Relational database"}
+    out = []
+    for x in d["stacks"]:
+        out.append({"id": x["id"], "name": label.get(x["id"], "Storage"), "kind": x["kind"], "region": "managed",
+                    "used_bytes": x["used_bytes"], "capacity_bytes": x["capacity_bytes"],
+                    "note": "", "measured": x["measured"]})
+    return {"stacks": out, "totals": d["totals"], "errors": {k: "unavailable" for k in d["errors"]},
+            "measured_at": d["measured_at"]}
+
+
+def _neutral_regions(rows: list) -> list:
+    res = []
+    for r in rows:
+        runs = ["Active"] if r["runs"] else []
+        res.append({"id": r["id"], "city": r["city"], "country": r["country"], "lat": r["lat"], "lon": r["lon"],
+                    "runs": runs, "state": r["state"],
+                    "note": "" if r["state"] == "active" else ("Planned. Not built." if r["state"] == "planned" else "Reserved.")})
+    return res
+
+
 @router.get("/v1/infra/stacks")
 def stacks(a=Depends(auth.console_account)):
-    return _compute()
+    d = _compute()
+    return d if is_owner(a) else _neutral_stacks(d)
 
 
 @router.get("/v1/infra/regions")
 def regions(a=Depends(auth.console_account)):
-    return {"regions": REGIONS, "active": sum(1 for r in REGIONS if r["state"] == "active")}
+    rows = REGIONS if is_owner(a) else _neutral_regions(REGIONS)
+    return {"regions": rows, "active": sum(1 for r in REGIONS if r["state"] == "active")}

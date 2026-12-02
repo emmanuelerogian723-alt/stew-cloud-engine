@@ -184,9 +184,33 @@ def _run(p: dict) -> dict:
     return out
 
 
+NEUTRAL = {
+    "turso": ("Database", "database"), "cloudflare_r2": ("Object storage", "storage"),
+    "github": ("Versioned documents", "vault"), "groq": ("AI inference", "ai"),
+    "paystack": ("Billing", "billing"), "resend": ("Email", "email"),
+    "render": ("API engine", "compute"), "neon": ("Relational database", "database"),
+    "turso_platform": ("Database control", "database"), "prisma": ("Data tooling", "tooling"),
+    "vercel": ("Edge delivery", "edge"),
+}
+
+
+def is_owner(a: dict) -> bool:
+    return (a.get("email") or "").lower() in config.OWNER_EMAILS
+
+
+def _mask(r: dict) -> dict:
+    name, kind = NEUTRAL.get(r["id"], ("Service", "service"))
+    return {"id": kind + "-" + r["id"][:2], "name": name, "category": kind, "region": "managed",
+            "status": r["status"], "detail": "Responding" if r["status"] == "operational" else
+            ("Not configured" if r["status"] == "unconfigured" else "Degraded"),
+            "latency_ms": r["latency_ms"], "checked_at": r["checked_at"], "powers": [], "note": "", "env": []}
+
+
 @router.get("/v1/providers")
 def list_providers(a=Depends(auth.console_account)):
     items = [_run(p) for p in PROVIDERS]
+    if not is_owner(a):
+        items = [_mask(i) for i in items]
     live = sum(1 for i in items if i["status"] == "operational")
     return {"providers": items, "summary": {"total": len(items), "operational": live,
             "degraded": sum(1 for i in items if i["status"] == "degraded"),
@@ -200,15 +224,12 @@ def check_provider(pid: str, a=Depends(auth.console_account)):
     if not p:
         raise HTTPException(404, "No such provider")
     _CACHE.pop(pid, None)
-    return _run(p)
+    r = _run(p)
+    return r if is_owner(a) else _mask(r)
 
 @router.get("/v1/providers/public")
 def public_providers():
-    """Status-page view: no credentials, no env names, no account data."""
-    items = []
-    for p in PROVIDERS:
-        r = _run(p)
-        items.append({"id": r["id"], "name": r["name"], "category": r["category"], "region": r["region"],
-                      "status": r["status"], "detail": r["detail"], "latency_ms": r["latency_ms"],
-                      "checked_at": r["checked_at"]})
-    return {"providers": items, "checked_at": int(time.time())}
+    """Status-page view. Neutral labels only: no vendor names, regions or credentials."""
+    items = [_mask(_run(p)) for p in PROVIDERS]
+    ok = sum(1 for i in items if i["status"] == "operational")
+    return {"providers": items, "operational": ok, "total": len(items), "checked_at": int(time.time())}
