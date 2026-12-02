@@ -202,6 +202,7 @@ async def activity(days: int = 30, a=Depends(auth.console_account)):
 class KeyIn(BaseModel):
     label: str = "key"
     scopes: list[str] = ["*"]
+    expires_in_days: int = 0
 
 
 @router.post("/v1/console/keys")
@@ -213,7 +214,7 @@ async def make_key(b: KeyIn, a=Depends(auth.console_account)):
     n = db.one("SELECT COUNT(*) n FROM api_keys WHERE account_id=? AND revoked=0", [a["aid"]])["n"]
     if n >= lim:
         raise HTTPException(402, f"Your {a['plan']} plan allows {lim} keys. Upgrade to add more.")
-    out = await asyncio.to_thread(auth.mint_key, a["aid"], b.label, ",".join(b.scopes))
+    out = await asyncio.to_thread(auth.mint_key, a["aid"], b.label, ",".join(b.scopes), b.expires_in_days)
     log_event(a["aid"], "key_created", b.label)
     return out
 

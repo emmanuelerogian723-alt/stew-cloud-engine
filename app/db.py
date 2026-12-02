@@ -108,3 +108,33 @@ def init():
                 run(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             except Exception as e:
                 print("migration skip", table, col, str(e)[:80])
+
+
+import csv as _csv, io as _io, re as _re
+
+_SAFE = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+def _check(name: str) -> str:
+    if not _SAFE.match(name or ""):
+        raise ValueError("Bad table name")
+    return name
+
+def table_info(aid: str, name: str) -> dict:
+    name = _check(name)
+    cols = run("PRAGMA table_info(%s)" % name)["rows"]
+    if not cols:
+        raise ValueError("No such table: " + name)
+    n = one('SELECT COUNT(*) n FROM "%s"' % name)["n"]
+    return {"table": name, "count": n,
+            "schema": [{"name": c["name"], "type": c["type"], "pk": c["pk"]} for c in cols]}
+
+def export_csv(aid: str, name: str, limit: int = 5000) -> str:
+    name = _check(name)
+    out = run('SELECT * FROM "%s" LIMIT %d' % (name, limit))
+    buf = _io.StringIO()
+    cols = out.get("columns") or out.get("cols") or ["empty"]
+    w = _csv.DictWriter(buf, fieldnames=cols)
+    w.writeheader()
+    for r in out["rows"]:
+        w.writerow(r)
+    return buf.getvalue()

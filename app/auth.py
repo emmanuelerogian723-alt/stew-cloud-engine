@@ -95,12 +95,18 @@ def bearer(request: Request) -> str:
     return request.headers.get("x-api-key", "").strip()
 
 # ───────────────────────── api keys
-def mint_key(account_id: str, label: str = "key", scopes: str = "*") -> dict:
+def mint_key(account_id: str, label: str = "key", scopes: str = "*", expires_in_days: int = 0) -> dict:
     raw, prefix, h = new_key()
     kid = "key_" + secrets.token_hex(6)
-    db.run("INSERT INTO api_keys(id,account_id,key_hash,prefix,label,scopes,created_at) VALUES(?,?,?,?,?,?,?)",
-           [kid, account_id, h, prefix, label[:60], scopes, int(time.time())])
-    return {"id": kid, "api_key": raw, "label": label, "scopes": scopes,
+    now = int(time.time())
+    exp = now + expires_in_days * 86400 if expires_in_days else 0
+    try:
+        db.run("ALTER TABLE api_keys ADD COLUMN expires_at INTEGER DEFAULT 0")
+    except Exception:
+        pass
+    db.run("INSERT INTO api_keys(id,account_id,key_hash,prefix,label,scopes,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",
+           [kid, account_id, h, prefix, label[:60], scopes, now, exp])
+    return {"id": kid, "api_key": raw, "label": label, "scopes": scopes, "expires_at": exp,
             "note": "Copy this key now. It is shown only once."}
 
 def current(request: Request) -> dict:
@@ -115,11 +121,13 @@ def current(request: Request) -> dict:
                 "kid": None, "scopes": "*", "revoked": 0}
     if not raw.startswith("stew_"):
         raise HTTPException(401, "Missing Stew key. Send Authorization: Bearer stew_live_...")
-    row = db.one("""SELECT k.id kid, k.scopes, k.revoked, a.id aid, a.email, a.plan
+    row = db.one("""SELECT k.id kid, k.scopes, k.revoked, k.expires_at, a.id aid, a.email, a.plan
                     FROM api_keys k JOIN accounts a ON a.id=k.account_id WHERE k.key_hash=?""",
                  [_hash(raw)])
     if not row or row["revoked"]:
         raise HTTPException(401, "Invalid or revoked key")
+    if row.get("expires_at") and int(row["expires_at"]) < int(time.time()):
+        raise HTTPException(401, "This key has expired. Create a new one in the console.")
     db.run("UPDATE api_keys SET last_used=? WHERE id=?", [int(time.time()), row["kid"]])
     request.state.acct = row
     return row

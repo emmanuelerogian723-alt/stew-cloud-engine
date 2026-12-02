@@ -490,6 +490,96 @@ def admin_stats(request: Request):
             "build": BUILD}
 
 
+
+# ───────────────────────── Super Memory (agent brain)
+from . import supermemory, net as netmod
+
+class SuperRemember(BaseModel):
+    namespace: str = "default"
+    content: object
+    tags: list[str] = []
+    importance: float = 3
+    ttl: int = 0
+
+class SuperRecall(BaseModel):
+    namespace: str = "default"
+    query: str
+    top_k: int = 5
+
+@app.post("/v1/supermemory/remember")
+async def sm_remember(b: SuperRemember, a=Depends(auth.require("memory"))):
+    auth.meter(a["aid"], "memory")
+    return await asyncio.to_thread(supermemory.remember, a["aid"], b.namespace, b.content, b.tags, b.importance, b.ttl)
+
+@app.post("/v1/supermemory/recall")
+async def sm_recall(b: SuperRecall, a=Depends(auth.require("memory"))):
+    auth.meter(a["aid"], "memory")
+    return {"matches": await asyncio.to_thread(supermemory.recall, a["aid"], b.namespace, b.query, min(b.top_k, 25))}
+
+@app.get("/v1/supermemory/items")
+async def sm_items(namespace: str = "", limit: int = 100, a=Depends(auth.require("memory"))):
+    return {"items": await asyncio.to_thread(supermemory.listing, a["aid"], namespace, min(limit, 200))}
+
+@app.get("/v1/supermemory/namespaces")
+async def sm_ns(a=Depends(auth.require("memory"))):
+    return {"namespaces": await asyncio.to_thread(supermemory.namespaces, a["aid"])}
+
+@app.delete("/v1/supermemory/items/{mid}")
+async def sm_forget(mid: str, a=Depends(auth.require("memory"))):
+    await asyncio.to_thread(supermemory.forget, a["aid"], mid); return {"deleted": mid}
+
+# ───────────────────────── Network
+@app.get("/v1/network/dns")
+async def net_dns(name: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network"); return await asyncio.to_thread(netmod.dns, name)
+
+@app.get("/v1/network/ip")
+async def net_ip(request: Request, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    ip = (request.headers.get("x-forwarded-for") or request.client.host or "").split(",")[0].strip()
+    return await asyncio.to_thread(netmod.ip_info, ip)
+
+@app.get("/v1/network/check")
+async def net_check(url: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network"); return await asyncio.to_thread(netmod.check, url)
+
+class FetchIn(BaseModel):
+    url: str
+    limit: int = 20000
+
+@app.post("/v1/network/fetch")
+async def net_fetch(b: FetchIn, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network"); return await asyncio.to_thread(netmod.fetch, b.url, min(b.limit, 60000))
+
+# ───────────────────────── Compute profiles
+@app.get("/v1/compute/machines")
+async def compute_machines(a=Depends(auth.require("compute"))):
+    return {"machines": [
+        {"id": "sandbox-xs", "name": "Sandbox XS", "cpu": "0.25 vCPU", "mem": "256 MB", "disk": "512 MB tmp", "timeout": 15, "languages": ["python", "javascript", "bash"], "status": "available"},
+        {"id": "sandbox-sm", "name": "Sandbox SM", "cpu": "0.5 vCPU", "mem": "512 MB", "disk": "1 GB tmp", "timeout": 30, "languages": ["python", "javascript", "bash"], "status": "available"},
+        {"id": "vm-small", "name": "Micro VM", "cpu": "1 vCPU", "mem": "1 GB", "disk": "10 GB", "timeout": 0, "languages": ["any"], "status": "waitlist"},
+        {"id": "vc-desktop", "name": "Virtual Computer", "cpu": "2 vCPU", "mem": "4 GB", "disk": "40 GB", "timeout": 0, "languages": ["any"], "status": "waitlist"},
+    ]}
+
+# ───────────────────────── Database extras
+@app.get("/v1/database/tables/{name}")
+async def db_table(name: str, limit: int = 50, a=Depends(auth.require("database"))):
+    auth.meter(a["aid"], "database")
+    info = await asyncio.to_thread(db.table_info, a["aid"], name)
+    rows = await asyncio.to_thread(db.run, f'SELECT * FROM "{name}" LIMIT {min(limit, 200)}')
+    return {**info, "rows": rows["rows"], "columns": rows["columns"]}
+
+class ExportIn(BaseModel):
+    table: str
+
+@app.post("/v1/database/export")
+async def db_export(b: ExportIn, a=Depends(auth.require("database"))):
+    auth.meter(a["aid"], "database")
+    csv_text = await asyncio.to_thread(db.export_csv, a["aid"], b.table)
+    return PlainTextResponse(csv_text, media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{b.table}.csv"'})
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app.main:app", host="0.0.0.0", port=config.PORT, workers=1, log_level="warning", access_log=False)
