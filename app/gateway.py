@@ -114,10 +114,12 @@ def _allowed(plan: str, m: dict) -> bool:
     return TIER_RANK.get(plan, 0) >= TIER_RANK[m["tier"]]
 
 
-def _view(m: dict, plan: str | None) -> dict:
+def _view(m: dict, plan: str | None, owner: bool = False) -> dict:
     states = [_lane_state(l) for l, _ in m["lanes"]]
     live = any(s["ok"] for s in states)
     reason = "" if live else (states[0]["reason"] if states else "no lane")
+    if reason and not owner:
+        reason = "Temporarily unavailable"
     if plan is None:
         unlocked = None
     else:
@@ -130,17 +132,20 @@ def _view(m: dict, plan: str | None) -> dict:
 @router.get("/v1/stew-models")
 def list_models(request: Request):  # sync def: FastAPI runs it in a worker thread
     """Public catalogue. Adds `unlocked` when the caller is signed in."""
-    plan = None
+    plan, owner = None, False
     try:
         raw = auth.bearer(request)
         s = auth.session_account(raw) if raw.startswith("stew_sess_") else None
         if s:
             plan = s["plan"]
+            owner = (s.get("email") or "").lower() in config.OWNER_EMAILS
         elif raw.startswith("stew_"):
-            plan = auth.current(request)["plan"]
+            cur = auth.current(request)
+            plan = cur["plan"]
+            owner = (cur.get("email") or "").lower() in config.OWNER_EMAILS
     except Exception:
         plan = None
-    return {"object": "list", "data": [_view(m, plan) for m in CATALOG], "plan": plan,
+    return {"object": "list", "data": [_view(m, plan, owner) for m in CATALOG], "plan": plan,
             "tiers": ["free", "builder", "startup", "scale"]}
 
 
@@ -176,7 +181,7 @@ async def chat(request: Request, a=Depends(auth.require("ai"))):
     oks = await asyncio.gather(*[asyncio.to_thread(_lane_ok, l) for l, _ in m["lanes"]])
     lanes = [(l, u) for (l, u), ok in zip(m["lanes"], oks) if ok]
     if not lanes:
-        raise HTTPException(503, f"{m['name']} is not available right now: its upstream is not funded or reachable.")
+        raise HTTPException(503, f"{m['name']} is temporarily unavailable. Try again shortly or pick another model.")
     if body.get("stream"):
         return StreamingResponse(_stream(lanes, payload, mid, a), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
