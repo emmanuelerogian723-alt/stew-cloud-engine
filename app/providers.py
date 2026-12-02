@@ -89,6 +89,32 @@ def _check_vercel():
             "latency_ms": int((time.time() - t) * 1000)}
 
 
+def _check_neon():
+    t = time.time()
+    d = _http("https://console.neon.tech/api/v2/projects", config.NEON_TOKEN)
+    n = len(d.get("projects", []))
+    return {"status": "operational", "detail": f"{n} project{'s' if n != 1 else ''} on Neon",
+            "latency_ms": int((time.time() - t) * 1000)}
+
+
+def _check_turso_platform():
+    t = time.time()
+    orgs = _http("https://api.turso.tech/v1/organizations", config.TURSO_PLATFORM)
+    org = orgs[0]["slug"] if orgs else None
+    dbs = _http(f"https://api.turso.tech/v1/organizations/{org}/databases", config.TURSO_PLATFORM) if org else {}
+    n = len(dbs.get("databases", []))
+    return {"status": "operational", "detail": f"org {org}, {n} database{'s' if n != 1 else ''}",
+            "latency_ms": int((time.time() - t) * 1000)}
+
+
+def _check_prisma():
+    t = time.time()
+    d = _http("https://api.prisma.io/v1/projects", config.PRISMA_TOKEN)
+    items = d.get("data", d if isinstance(d, list) else [])
+    return {"status": "operational", "detail": f"{len(items)} Prisma project{'s' if len(items) != 1 else ''}",
+            "latency_ms": int((time.time() - t) * 1000)}
+
+
 PROVIDERS = [
     {"id": "turso", "name": "Turso", "category": "database", "region": "global edge",
      "powers": ["database", "memory", "jobs", "vector"], "env": ["TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"],
@@ -118,6 +144,18 @@ PROVIDERS = [
      "powers": [], "env": ["RENDER_API_KEY", "RENDER_SERVICE_ID"],
      "configured": lambda: bool(config.RENDER_KEY and config.RENDER_SERVICE_ID), "check": _check_render,
      "note": "Runs the Stew Cloud engine itself. 512 MB, one worker, sleeps when idle."},
+    {"id": "neon", "name": "Neon", "category": "managed Postgres", "region": "eu-central",
+     "powers": [], "env": ["NEON_API_TOKEN"],
+     "configured": lambda: bool(config.NEON_TOKEN), "check": _check_neon,
+     "note": "Control-plane candidate for relational data. No project provisioned yet."},
+    {"id": "turso_platform", "name": "Turso Platform", "category": "database control", "region": "global edge",
+     "powers": [], "env": ["TURSO_API_TOKEN"],
+     "configured": lambda: bool(config.TURSO_PLATFORM), "check": _check_turso_platform,
+     "note": "Management API: create, fork and token databases without touching the data plane."},
+    {"id": "prisma", "name": "Prisma", "category": "data access layer", "region": "global",
+     "powers": [], "env": ["PRISMA_SERVICE_TOKEN"],
+     "configured": lambda: bool(config.PRISMA_TOKEN), "check": _check_prisma,
+     "note": "Schema and migration tooling over Postgres. Not a database by itself."},
     {"id": "vercel", "name": "Vercel", "category": "edge delivery", "region": "global edge",
      "powers": [], "env": ["VERCEL_TOKEN"],
      "configured": lambda: bool(config.VERCEL_KEY), "check": _check_vercel,

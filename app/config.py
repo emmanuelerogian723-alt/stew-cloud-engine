@@ -27,3 +27,8 @@ RENDER_SERVICE_ID = env("RENDER_SERVICE_ID", "srv-dc6l6bijnfac73al20qg")
 VERCEL_KEY        = env("VERCEL_TOKEN")
 GITHUB_TOKEN      = env("GITHUB_TOKEN")
 GITHUB_VAULT_REPO = env("GITHUB_VAULT_REPO")
+
+# provider platform APIs (control plane, not data plane)
+NEON_TOKEN      = env("NEON_API_TOKEN")
+TURSO_PLATFORM  = env("TURSO_API_TOKEN")
+PRISMA_TOKEN    = env("PRISMA_SERVICE_TOKEN")
