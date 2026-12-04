@@ -24,8 +24,8 @@ def context(aid: str) -> dict:
     lim = plans.limits(plan)
     usage = {r["service"]: r["n"] for r in db.rows(
         "SELECT service, SUM(units) n FROM usage WHERE account_id=? GROUP BY service", [aid])}
-    prods = {r["product"]: bool(r["enabled"]) for r in db.rows(
-        "SELECT product, enabled FROM products WHERE account_id=?", [aid])}
+    prods = {r["product"]: True for r in db.rows(
+        "SELECT product FROM products WHERE account_id=?", [aid])}
     files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id=?", [aid]) or {}
     keys = db.rows("SELECT id,label,scopes,created_at,expires_at FROM api_keys WHERE account_id=? AND revoked=0", [aid])
     jobs = db.rows("SELECT status, COUNT(*) n FROM jobs WHERE account_id=? GROUP BY status", [aid]) if _has_table("jobs") else []

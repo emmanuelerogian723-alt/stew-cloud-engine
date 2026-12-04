@@ -731,6 +731,24 @@ async def setia_chat(b: SetiaIn, a=Depends(auth.console_account)):
     except Exception as e:
         raise HTTPException(502, f"Setia could not answer: {e}")
 
+
+@app.get("/v1/ai/providers")
+async def ai_providers(a=Depends(auth.console_account)):
+    """What the gateway can actually reach right now, with real model ids."""
+    out = {"groq": [], "openrouter": [], "vision": []}
+    async with httpx.AsyncClient(timeout=20) as c:
+        if config.GROQ_KEY:
+            r = await c.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {config.GROQ_KEY}"})
+            if r.status_code == 200:
+                out["groq"] = sorted(m["id"] for m in r.json().get("data", []))
+        if config.OPENROUTER_KEY:
+            r = await c.get("https://openrouter.ai/api/v1/models")
+            if r.status_code == 200:
+                out["openrouter"] = sorted(m["id"] for m in r.json().get("data", []))[:200]
+    out["vision"] = [m for m in out["groq"] + out["openrouter"]
+                     if any(k in m.lower() for k in ("vision", "vl", "scout", "maverick", "llava", "pixtral"))]
+    return out
+
 @app.get("/v1/setia/diagnose")
 async def setia_diag(a=Depends(auth.console_account)):
     return await asyncio.to_thread(setiamod.diagnose, a["aid"])
