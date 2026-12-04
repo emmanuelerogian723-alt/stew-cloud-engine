@@ -10,7 +10,7 @@ API never breaks, and reports which mode it is in.
 import hashlib, math, os, re, threading
 
 DIM = 384
-MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+MODEL = "Xenova/all-MiniLM-L6-v2"
 BASE = f"https://huggingface.co/{MODEL}/resolve/main"
 FILES = {"model": "onnx/model_quantized.onnx", "tok": "tokenizer.json"}
 CACHE = os.environ.get("STEW_EMBED_CACHE", "/tmp/stew-embed")
