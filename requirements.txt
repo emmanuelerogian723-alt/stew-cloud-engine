@@ -7,3 +7,4 @@ python-multipart>=0.0.9
 onnxruntime>=1.18
 numpy>=1.26
 tokenizers>=0.15
+cryptography>=42

@@ -786,3 +786,34 @@ async def infra_aws(a=Depends(auth.require("network"))):
 @app.get("/v1/infra/plan")
 async def infra_plan(a=Depends(auth.require("network"))):
     return {"plan": inframod.plan(), "iam_policy": inframod.IAM_POLICY}
+
+# ───────────────────────── connect the owner's AWS account
+from . import awsconnect
+from .providers import is_owner
+
+class AwsConnectIn(BaseModel):
+    access_key_id: str
+    secret_access_key: str
+    region: str = "eu-north-1"
+
+@app.post("/v1/infra/aws/connect")
+async def aws_connect(b: AwsConnectIn, a=Depends(auth.console_account)):
+    if not is_owner(a):
+        raise HTTPException(403, "Only the workspace owner can connect AWS")
+    try:
+        out = await asyncio.to_thread(awsconnect.save, a["aid"], b.access_key_id.strip(), b.secret_access_key.strip(), b.region)
+    except Exception as e:
+        raise HTTPException(400, f"AWS rejected these credentials: {str(e)[:200]}")
+    from .console import log_event as _log
+    _log(a["aid"], "aws_connect", out["aws_account"])
+    return out
+
+@app.get("/v1/infra/aws/status")
+async def aws_status(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(awsconnect.status, a["aid"])
+
+@app.delete("/v1/infra/aws")
+async def aws_disconnect(a=Depends(auth.console_account)):
+    if not is_owner(a):
+        raise HTTPException(403, "Only the workspace owner can disconnect AWS")
+    return await asyncio.to_thread(awsconnect.disconnect, a["aid"])
