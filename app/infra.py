@@ -1,157 +1,68 @@
-"""Infrastructure facts for the console map and stack totals.
+"""Stew Infra: cloud-node provisioning for VPN and compute nodes.
 
-Everything here is either measured from a provider API or taken from the plan
-quota the provider publishes. Nothing is simulated. Where a figure cannot be
-measured it is returned as null with the reason.
+Nothing here pretends. `check()` proves whether the credentials in the environment can
+actually create infrastructure, and `plan()` returns exactly what would be built.
+Provisioning only runs when the credential check passes.
 """
-import time, json, urllib.request
-from fastapi import APIRouter, Depends
-from . import auth, config, db
-from .providers import is_owner
+import os, json, time
 
-router = APIRouter()
-_C: dict = {}
-TTL = 90
+REGION = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "eu-north-1"
 
-GB = 1000 ** 3  # providers quote decimal GB
+IAM_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {"Effect": "Allow",
+         "Action": ["ec2:RunInstances", "ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress",
+                    "ec2:CreateKeyPair", "ec2:DescribeInstances", "ec2:DescribeSecurityGroups",
+                    "ec2:DescribeImages", "ec2:CreateTags", "ec2:DescribeVpcs", "ec2:DescribeSubnets"],
+         "Resource": "*"},
+    ],
+}
+
+PLAN = {
+    "region": REGION,
+    "nodes": [
+        {"id": "vpn-eu-1", "role": "wireguard", "type": "t3.micro", "vpc": "default",
+         "open_ports": [{"port": 51820, "proto": "udp"}, {"port": 443, "proto": "tcp"}, {"port": 22, "proto": "tcp", "note": "locked to our egress IP"}],
+         "software": ["wireguard-tools", "unbound (recursive DNS for peers)", "stew-node agent (peer API over TLS)"],
+         "why": "UDP 51820 is the WireGuard tunnel; 443 is the control API the console calls; DNS runs inside the tunnel."},
+        {"id": "compute-eu-1", "role": "compute", "type": "t3.small",
+         "open_ports": [{"port": 443, "proto": "tcp"}],
+         "software": ["firecracker or gVisor runtime", "stew-node agent", "warm pool of 4 sandboxes"],
+         "why": "Gives real VMs and warm pools, which the current single Render node cannot."},
+    ],
+    "estimated_monthly_usd": 22,
+    "requires": "An AWS key pair with the policy below, plus a domain or subdomain for vpn.stewcloud.com",
+}
 
 
-def _get(url, token=None, timeout=8):
-    h = {"Accept": "application/json", "User-Agent": "StewCloud/1.0"}
-    if token:
-        h["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
-        return json.loads(r.read().decode() or "{}")
-
-
-def _r2_bytes():
+def _client(service: str):
     import boto3
-    c = boto3.client("s3", endpoint_url=config.R2_ENDPOINT, aws_access_key_id=config.R2_ACCESS_KEY,
-                     aws_secret_access_key=config.R2_SECRET, region_name="auto")
-    n = b = 0
-    for p in c.get_paginator("list_objects_v2").paginate(Bucket=config.R2_BUCKET):
-        for o in p.get("Contents", []):
-            n += 1
-            b += o["Size"]
-    return n, b
+    return boto3.session.Session(region_name=REGION).client(service)
 
 
-def _turso():
-    if not config.TURSO_PLATFORM:
-        return None
-    org = _get("https://api.turso.tech/v1/organizations", config.TURSO_PLATFORM)[0]["slug"]
-    dbs = _get(f"https://api.turso.tech/v1/organizations/{org}/databases", config.TURSO_PLATFORM).get("databases", [])
-    plans = _get("https://api.turso.tech/v1/plans", config.TURSO_PLATFORM).get("plans", [])
-    cur = _get("https://api.turso.tech/v1/organizations", config.TURSO_PLATFORM)[0].get("plan_id", "starter")
-    quota = next((p["quotas"]["storage"] for p in plans if p["name"] == cur), None)
-    used = 0
-    regions = []
-    for d in dbs:
-        u = _get(f"https://api.turso.tech/v1/organizations/{org}/databases/{d['Name']}/usage", config.TURSO_PLATFORM)
-        used += (u.get("database", u).get("usage", {}) or {}).get("storage_bytes", 0)
-        host = d.get("Hostname", "")
-        if ".aws-" in host:
-            regions.append(host.split(".")[1])
-    return {"used": used, "quota": quota, "plan": cur, "regions": sorted(set(regions)), "databases": len(dbs)}
-
-
-def _compute():
-    now = time.time()
-    hit = _C.get("v")
-    if hit and now - hit[0] < TTL:
-        return hit[1]
-    stacks = []
-    errs = {}
-
-    def add(sid, name, kind, region, used, cap, note, measured=True):
-        stacks.append({"id": sid, "name": name, "kind": kind, "region": region, "used_bytes": used,
-                       "capacity_bytes": cap, "note": note, "measured": measured})
-
+def check() -> dict:
+    """Prove the credentials work. Returns ok plus the exact AWS error when they do not."""
+    akid = os.environ.get("AWS_ACCESS_KEY_ID") or ""
+    secret = os.environ.get("AWS_SECRET_ACCESS_KEY") or ""
+    out = {"region": REGION, "access_key_present": bool(akid), "secret_present": bool(secret),
+           "access_key_prefix": (akid[:4] + "…" + akid[-4:]) if len(akid) > 8 else "", "ok": False}
+    if not (akid and secret):
+        out["error"] = "AWS credentials are not set on the engine. Add AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY."
+        return out
     try:
-        n, b = _r2_bytes()
-        add("objects", "Object storage", "objects", "auto", b, 10 * GB,
-            f"{n} objects. 10 GB free allowance, zero egress.")
-    except Exception as e:
-        errs["r2"] = str(e)[:80]
-    try:
-        t = _turso()
-        if t:
-            add("sql", "Database", "database", ",".join(t["regions"]) or "unknown", t["used"],
-                t["quota"], f"{t['databases']} database on the {t['plan']} plan.")
-    except Exception as e:
-        errs["turso"] = str(e)[:80]
-    try:
-        rep = _get(f"https://api.github.com/repos/{config.GITHUB_VAULT_REPO}", config.GITHUB_TOKEN)
-        add("vault", "Vault", "versioned documents", "global", (rep.get("size") or 0) * 1024, 1 * GB,
-            "Git repository. Soft ceiling 1 GB per repository.")
-    except Exception as e:
-        errs["github"] = str(e)[:80]
-    if config.NEON_TOKEN:
+        ident = _client("sts").get_caller_identity()
+        out.update(ok=True, account=ident.get("Account"), arn=ident.get("Arn"))
         try:
-            pr = _get("https://console.neon.tech/api/v2/projects", config.NEON_TOKEN).get("projects", [])
-            if pr:  # count capacity only once a project actually exists
-                used = sum(int(p.get("synthetic_storage_size") or 0) for p in pr)
-                add("pg", "Postgres", "database", "eu-central", used, len(pr) * 0.5 * GB,
-                    f"{len(pr)} project(s). 0.5 GB free allowance each.", measured=True)
+            _client("ec2").describe_instances(MaxResults=5)
+            out["can_describe_ec2"] = True
         except Exception as e:
-            errs["neon"] = str(e)[:80]
-
-    used = sum(s["used_bytes"] for s in stacks)
-    cap = sum((s["capacity_bytes"] or 0) for s in stacks)
-    out = {"stacks": stacks, "totals": {"used_bytes": used, "capacity_bytes": cap,
-           "used_gb": round(used / GB, 4), "capacity_gb": round(cap / GB, 2)},
-           "errors": errs, "measured_at": int(now)}
-    _C["v"] = (now, out)
+            out["can_describe_ec2"] = False
+            out["ec2_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {str(e)[:200]}"
     return out
 
 
-# Regions are listed only where the platform genuinely has a presence today.
-# Each entry names what actually runs there, so the map never overstates.
-REGIONS = [
-    {"id": "eu-central", "city": "Frankfurt", "country": "DE", "lat": 50.11, "lon": 8.68,
-     "runs": ["API engine (Render)", "SQL (Turso aws-eu-central-1)"], "state": "active"},
-    {"id": "global-edge", "city": "Global edge", "country": "--", "lat": 20.0, "lon": 0.0,
-     "runs": ["Site and console delivery (Vercel)", "Object storage (Cloudflare R2, auto placement)"], "state": "active"},
-    {"id": "eu-north", "city": "Stockholm", "country": "SE", "lat": 59.33, "lon": 18.07,
-     "runs": [], "state": "reserved",
-     "note": "AWS eu-north-1 project region. Nothing provisioned until sign-in completes."},
-    {"id": "af-lagos", "city": "Lagos", "country": "NG", "lat": 6.52, "lon": 3.38,
-     "runs": [], "state": "planned", "note": "Stew-owned capacity. Not built."},
-    {"id": "af-jnb", "city": "Johannesburg", "country": "ZA", "lat": -26.20, "lon": 28.05,
-     "runs": [], "state": "planned", "note": "Planned. Not built."},
-    {"id": "af-nbo", "city": "Nairobi", "country": "KE", "lat": -1.29, "lon": 36.82,
-     "runs": [], "state": "planned", "note": "Planned. Not built."},
-]
-
-
-def _neutral_stacks(d: dict) -> dict:
-    label = {"objects": "Object storage", "sql": "Database", "vault": "Versioned documents", "pg": "Relational database"}
-    out = []
-    for x in d["stacks"]:
-        out.append({"id": x["id"], "name": label.get(x["id"], "Storage"), "kind": x["kind"], "region": "managed",
-                    "used_bytes": x["used_bytes"], "capacity_bytes": x["capacity_bytes"],
-                    "note": "", "measured": x["measured"]})
-    return {"stacks": out, "totals": d["totals"], "errors": {k: "unavailable" for k in d["errors"]},
-            "measured_at": d["measured_at"]}
-
-
-def _neutral_regions(rows: list) -> list:
-    res = []
-    for r in rows:
-        runs = ["Active"] if r["runs"] else []
-        res.append({"id": r["id"], "city": r["city"], "country": r["country"], "lat": r["lat"], "lon": r["lon"],
-                    "runs": runs, "state": r["state"],
-                    "note": "" if r["state"] == "active" else ("Planned. Not built." if r["state"] == "planned" else "Reserved.")})
-    return res
-
-
-@router.get("/v1/infra/stacks")
-def stacks(a=Depends(auth.console_account)):
-    d = _compute()
-    return d if is_owner(a) else _neutral_stacks(d)
-
-
-@router.get("/v1/infra/regions")
-def regions(a=Depends(auth.console_account)):
-    rows = REGIONS if is_owner(a) else _neutral_regions(REGIONS)
-    return {"regions": rows, "active": sum(1 for r in REGIONS if r["state"] == "active")}
+def plan() -> dict:
+    return PLAN

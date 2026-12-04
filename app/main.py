@@ -775,3 +775,14 @@ async def ai_providers(a=Depends(auth.console_account)):
 @app.get("/v1/setia/diagnose")
 async def setia_diag(a=Depends(auth.console_account)):
     return await asyncio.to_thread(setiamod.diagnose, a["aid"])
+
+# ───────────────────────── infra: AWS node provisioning (honest checks first)
+from . import infra as inframod
+
+@app.get("/v1/infra/aws")
+async def infra_aws(a=Depends(auth.require("network"))):
+    return await asyncio.to_thread(inframod.check)
+
+@app.get("/v1/infra/plan")
+async def infra_plan(a=Depends(auth.require("network"))):
+    return {"plan": inframod.plan(), "iam_policy": inframod.IAM_POLICY}
