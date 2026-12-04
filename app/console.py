@@ -242,7 +242,7 @@ async def make_key(b: KeyIn, a=Depends(auth.console_account)):
     n = db.one("SELECT COUNT(*) n FROM api_keys WHERE account_id=? AND revoked=0", [a["aid"]])["n"]
     if n >= lim:
         raise HTTPException(402, f"Your {a['plan']} plan allows {lim} keys. Upgrade to add more.")
-    out = await asyncio.to_thread(auth.mint_key, a["aid"], b.label, ",".join(b.scopes), b.expires_in_days)
+    out = await asyncio.to_thread(auth.mint_key, a["aid"], b.label, ",".join(scopes), b.expires_in_days or 0)
     log_event(a["aid"], "key_created", b.label)
     return out
 
