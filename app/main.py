@@ -1,5 +1,5 @@
 """Stew Cloud engine. One API, one key, every service."""
-import asyncio, json, os, time, secrets, hmac, hashlib
+import asyncio, json, os, time, secrets, hmac, hashlib, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.middleware.cors import CORSMiddleware
