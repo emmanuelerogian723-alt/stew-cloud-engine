@@ -16,7 +16,7 @@ FILES = {"model": "onnx/model_quantized.onnx", "tok": "tokenizer.json"}
 CACHE = os.environ.get("STEW_EMBED_CACHE", "/tmp/stew-embed")
 
 _lock = threading.Lock()
-_state = {"sess": None, "tok": None, "mode": "hashed"}
+_state = {"sess": None, "tok": None, "mode": "hashed", "err": ""}
 
 
 def _download() -> bool:
@@ -53,12 +53,17 @@ def _load():
             _state["tok"] = Tokenizer.from_file(os.path.join(CACHE, "tokenizer.json"))
             _state["tok"].enable_truncation(max_length=256)
             _state["mode"] = "minilm"
-        except Exception:
+        except Exception as e:
             _state["mode"] = "hashed"
+            _state["err"] = f"{type(e).__name__}: {e}"[:300]
 
 
-def mode() -> dict:
-    return {"mode": _state["mode"], "dims": DIM, "model": MODEL if _state["mode"] == "minilm" else "hashed-fallback"}
+def mode(try_load: bool = False) -> dict:
+    if try_load:
+        _load()
+    return {"mode": _state["mode"], "dims": DIM,
+            "model": MODEL if _state["mode"] == "minilm" else "hashed-fallback",
+            "error": _state["err"] or None}
 
 
 def _hashed(text: str) -> list[float]:

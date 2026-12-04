@@ -376,9 +376,10 @@ class EmbIn(BaseModel):
     input: list[str] | str
 
 @app.get("/v1/embeddings/info")
-async def embeddings_info(a=Depends(auth.any_key)):
+async def embeddings_info(try_load: bool = False, a=Depends(auth.any_key)):
     from . import embedder
-    return embedder.mode()
+    import asyncio as _a
+    return await _a.to_thread(embedder.mode, try_load)
 
 
 @app.post("/v1/embeddings")

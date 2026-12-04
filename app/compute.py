@@ -21,7 +21,9 @@ async def run(language: str, code: str, stdin: str = "", timeout: int = 8, netwo
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": d, "TMPDIR": d, "LANG": "C.UTF-8"}
         cmd = list(LANGS[language])
         blocked = False
-        if not network and shutil.which("unshare"):
+        if not network:
+            if not shutil.which("unshare"):
+                raise ValueError("This node cannot block egress yet. Call with network=true.")
             cmd = ["unshare", "-n", "--"] + cmd + [path]
             blocked = True
         else:
@@ -34,6 +36,8 @@ async def run(language: str, code: str, stdin: str = "", timeout: int = 8, netwo
             raise ValueError(f"{language} is not installed on this node")
         try:
             out, err = await asyncio.wait_for(p.communicate(stdin.encode()), timeout)
+            if blocked and b"unshare failed" in err:
+                raise ValueError("This node cannot block egress yet. Call with network=true.")
             return {"exit_code": p.returncode, "stdout": out.decode(errors="replace")[:20000],
                     "stderr": err.decode(errors="replace")[:8000], "timed_out": False,
                     "egress": "blocked" if blocked else "open"}
