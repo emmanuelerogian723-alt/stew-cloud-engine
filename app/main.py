@@ -25,6 +25,21 @@ app = FastAPI(title="Stew Cloud", version="1.0.0", lifespan=lifespan,
 # literal feature paths must be registered before /{id} routes
 from .features import router as features_router  # noqa: E402
 app.include_router(features_router)
+@app.middleware("http")
+async def ratelimit_headers(request: Request, call_next):
+    response = await call_next(request)
+    try:
+        row = auth.current(request)
+        lim = plans.limits(row["plan"])["calls_day"]
+        used = db.one("SELECT COUNT(*) n FROM usage WHERE account_id=? AND day=?", [row["aid"], auth.today()])["n"]
+        response.headers["X-RateLimit-Limit"] = str(lim)
+        response.headers["X-RateLimit-Remaining"] = str(max(0, lim - used))
+        response.headers["X-RateLimit-Reset"] = "midnight UTC"
+    except Exception:
+        pass
+    return response
+
+
 app.add_middleware(GZipMiddleware, minimum_size=800)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-Stew-Ms", "X-RateLimit-Remaining"], max_age=86400)
@@ -115,7 +130,7 @@ async def revoke(key_id: str, a=Depends(auth.require("keys"))):
     return {"revoked": key_id}
 
 @app.get("/v1/me")
-async def me(a=Depends(auth.require("keys"))):
+async def me(a=Depends(auth.any_key)):
     lim = plans.limits(a["plan"])
     day = auth.today()
     used = {r["service"]: r["n"] for r in db.rows("SELECT service, COUNT(*) n FROM usage WHERE account_id=? AND day=? GROUP BY service", [a["aid"], day])}
@@ -124,7 +139,7 @@ async def me(a=Depends(auth.require("keys"))):
             "storage_bytes": storage.used_bytes(a["aid"])}
 
 @app.get("/v1/usage")
-async def usage(days: int = 14, a=Depends(auth.require("keys"))):
+async def usage(days: int = 14, a=Depends(auth.any_key)):
     rows = db.rows("SELECT day, service, COUNT(*) calls, SUM(units) units FROM usage WHERE account_id=? GROUP BY day, service ORDER BY day DESC LIMIT ?", [a["aid"], min(days, 60) * 8])
     return {"usage": rows}
 
@@ -293,11 +308,12 @@ class RunIn(BaseModel):
     code: str
     stdin: str = ""
     timeout: int = 8
+    network: bool = True   # sandbox egress is open by default; set false to run without network
 
 @app.post("/v1/compute/run")
 async def c_run(b: RunIn, a=Depends(auth.require("compute"))):
     auth.meter(a["aid"], "compute")
-    return await compute.run(b.language, b.code, b.stdin, b.timeout)
+    return await compute.run(b.language, b.code, b.stdin, b.timeout, b.network)
 
 # ───────────────────────── network
 class FetchIn(BaseModel):
@@ -358,6 +374,12 @@ async def stt(file: UploadFile = File(...), a=Depends(auth.require("ai"))):
 
 class EmbIn(BaseModel):
     input: list[str] | str
+
+@app.get("/v1/embeddings/info")
+async def embeddings_info(a=Depends(auth.any_key)):
+    from . import embedder
+    return embedder.mode()
+
 
 @app.post("/v1/embeddings")
 async def embeddings(b: EmbIn, a=Depends(auth.require("ai"))):

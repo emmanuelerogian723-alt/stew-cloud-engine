@@ -40,8 +40,8 @@ async def signup(b: SignupIn, request: Request):
     out = await asyncio.to_thread(auth.create_account, b.email, b.name, b.password, 1 if b.marketing else 0)
     token = await asyncio.to_thread(auth.new_session, out["account_id"], request.headers.get("user-agent", ""))
     log_event(out["account_id"], "signup", b.email)
-    # every new account starts with the two products everyone needs, the rest are opt-in
-    for pid in ("storage", "memory"):
+    # every new account starts with every product on: the quickstart must work on the first call
+    for pid in plans.PRODUCT_IDS:
         db.run("INSERT OR IGNORE INTO products(account_id,product,enabled_at,config) VALUES(?,?,?,?)",
                [out["account_id"], pid, int(time.time()), "{}"])
     asyncio.create_task(mail.send(b.email, "Welcome to Stew Cloud", mail.welcome(b.name, b.email)))
@@ -200,14 +200,42 @@ async def activity(days: int = 30, a=Depends(auth.console_account)):
 
 
 class KeyIn(BaseModel):
+    model_config = {"extra": "forbid"}  # an unknown field must be a 422, never a master key
+
     label: str = "key"
-    scopes: list[str] = ["*"]
+    scopes: list[str] | None = None
+    product: str | None = None      # convenience alias for scopes=["ai"]
+    expires_in_days: int | None = None
+
+    def resolved_scopes(self) -> list[str]:
+        if self.scopes:
+            return self.scopes
+        if self.product:
+            return [self.product]
+        return ["*"]
     expires_in_days: int = 0
+
+
+@router.get("/v1/console/keys")
+async def list_keys(a=Depends(auth.console_account)):
+    rows = db.rows("SELECT id,label,prefix,scopes,revoked,created_at,expires_at,last_used FROM api_keys WHERE account_id=? ORDER BY created_at DESC", [a["aid"]])
+    now = int(time.time())
+    for r in rows:
+        r["expired"] = bool(r.get("expires_at") and r["expires_at"] < now)
+    return {"keys": rows}
+
+
+@router.get("/v1/console/audit")
+async def audit(days: int = 30, a=Depends(auth.console_account)):
+    since = int(time.time()) - min(days, 90) * 86400
+    return {"events": db.rows("SELECT kind,detail,ts FROM events WHERE account_id=? AND ts>=? ORDER BY ts DESC LIMIT 500",
+                              [a["aid"], since])}
 
 
 @router.post("/v1/console/keys")
 async def make_key(b: KeyIn, a=Depends(auth.console_account)):
-    bad = [s for s in b.scopes if s != "*" and s not in plans.PRODUCT_IDS]
+    scopes = b.resolved_scopes()
+    bad = [s for s in scopes if s != "*" and s not in plans.PRODUCT_IDS]
     if bad:
         raise HTTPException(400, f"Unknown scope(s): {', '.join(bad)}")
     lim = plans.limits(a["plan"])["keys"]

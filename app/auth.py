@@ -132,6 +132,11 @@ def current(request: Request) -> dict:
     request.state.acct = row
     return row
 
+def any_key(request: Request) -> dict:
+    """Any valid key or session, whatever its scopes: needed for /v1/me and /v1/usage."""
+    return current(request)
+
+
 def require(service: str):
     """Dependency: authenticate, check scope, enforce the daily call allowance."""
     def dep(request: Request) -> dict:

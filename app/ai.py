@@ -1,5 +1,5 @@
 """Stew AI: one OpenAI-compatible endpoint, routed across Groq models with fallback."""
-import httpx, time
+import httpx, time, re, os
 from . import config
 
 GROQ = "https://api.groq.com/openai/v1"
@@ -52,25 +52,45 @@ async def stream(body: dict):
                 continue
     yield 'data: {"error":"no model answered"}\n\n'
 
+HALLUCINATIONS = {"thank you.", "thank you", "thanks for watching!", "thanks for watching.", "you"}
+
+
+def _is_silent(data: bytes) -> bool:
+    """Measure loudness with ffmpeg when it is available. Silence must not become text."""
+    import shutil, subprocess, tempfile
+    if not shutil.which("ffmpeg"):
+        return False
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+        f.write(data); path = f.name
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af", "volumedetect", "-f", "null", "-"],
+                             capture_output=True, text=True, timeout=25).stderr
+        m = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?) dB", out)
+        return bool(m) and float(m.group(1)) < -50.0
+    except Exception:
+        return False
+    finally:
+        try: os.unlink(path)
+        except OSError: pass
+
+
 async def transcribe(name: str, data: bytes) -> dict:
+    if _is_silent(data):
+        return {"text": "", "silent": True}
     async with httpx.AsyncClient(timeout=120) as c:
         r = await c.post(f"{GROQ}/audio/transcriptions",
                          headers={"Authorization": f"Bearer {config.GROQ_KEY}"},
                          data={"model": "whisper-large-v3-turbo"},
                          files={"file": (name, data)})
-        r.raise_for_status(); return r.json()
+        r.raise_for_status(); d = r.json()
+        if (d.get("text") or "").strip().lower() in HALLUCINATIONS:
+            d["text"] = ""; d["silent"] = True
+        return d
 
 async def embed(texts: list[str]) -> list[list[float]]:
-    """Dependency-free hashed bag-of-words embedding: runs in-process, no GPU, no extra bill.
-    Good for keyword-flavoured semantic recall; swap for a real model provider later."""
-    import hashlib, math, re
-    dim = 256
-    out = []
-    for t in texts:
-        v = [0.0] * dim
-        for w in re.findall(r"[a-z0-9]+", t.lower()):
-            h = int(hashlib.md5(w.encode()).hexdigest(), 16)
-            v[h % dim] += 1.0 if (h >> 8) & 1 else -1.0
-        n = math.sqrt(sum(x * x for x in v)) or 1.0
-        out.append([round(x / n, 5) for x in v])
-    return out
+    """Real sentence embeddings (all-MiniLM-L6-v2 via ONNX), 384 dims, normalised."""
+    import asyncio
+    from . import embedder
+    return await asyncio.to_thread(embedder.encode, texts)
+
+
