@@ -686,3 +686,51 @@ async def dashboard(a=Depends(auth.require("keys"))):
 from .profile import router as profile_router, ensure_columns
 ensure_columns()
 app.include_router(profile_router)
+
+# ───────────────────────── media: image generation + OCR
+from . import media as mediamod, setia as setiamod
+
+class ImageIn(BaseModel):
+    prompt: str
+    size: str = "square"
+    seed: int | None = None
+
+@app.post("/v1/images/generations")
+async def images(b: ImageIn, a=Depends(auth.require("ai"))):
+    try:
+        out = await mediamod.generate(b.prompt, b.size, b.seed)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    f = await asyncio.to_thread(storage.put, a["aid"], f"image-{int(time.time())}.jpg", out["bytes"], out["content_type"])
+    auth.meter(a["aid"], "ai")
+    exp = int(time.time()) + 3600
+    return {"created": int(time.time()), "data": [{"url": f"/v1/storage/files/{f['id']}/download?exp={exp}&sig={_share_sig(f['id'], exp)}"}],
+            "prompt": out["prompt"], "width": out["width"], "height": out["height"], "seed": out["seed"]}
+
+class OcrIn(BaseModel):
+    image_url: str = ""
+    image_b64: str = ""
+
+@app.post("/v1/ocr")
+async def ocr(b: OcrIn, a=Depends(auth.require("ai"))):
+    try:
+        out = await mediamod.ocr(b.image_url, b.image_b64)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    auth.meter(a["aid"], "ai")
+    return out
+
+# ───────────────────────── Setia, the engineer agent
+class SetiaIn(BaseModel):
+    message: str
+
+@app.post("/v1/setia/chat")
+async def setia_chat(b: SetiaIn, a=Depends(auth.console_account)):
+    try:
+        return await setiamod.chat(a["aid"], b.message)
+    except Exception as e:
+        raise HTTPException(502, f"Setia could not answer: {e}")
+
+@app.get("/v1/setia/diagnose")
+async def setia_diag(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(setiamod.diagnose, a["aid"])
