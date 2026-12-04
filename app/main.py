@@ -777,7 +777,7 @@ async def setia_diag(a=Depends(auth.console_account)):
     return await asyncio.to_thread(setiamod.diagnose, a["aid"])
 
 # ───────────────────────── infra: AWS node provisioning (honest checks first)
-from . import infra as inframod
+from . import cloudnodes as inframod
 
 @app.get("/v1/infra/aws")
 async def infra_aws(a=Depends(auth.require("network"))):
