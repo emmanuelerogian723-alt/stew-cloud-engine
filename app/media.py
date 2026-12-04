@@ -39,20 +39,36 @@ OCR_PROMPT = ("Extract every piece of text from this image exactly as it appears
               "If there is no text, say 'No text found'. Do not describe the picture.")
 
 
-async def ocr(image_url: str = "", image_b64: str = "", model: str = "meta-llama/llama-4-scout-17b-16e-instruct") -> dict:
+GROQ_VISION = ["meta-llama/llama-4-maverick-17b-128e-instruct",
+               "meta-llama/llama-4-scout-17b-16e-instruct",
+               "qwen/qwen3-vl-32b-instruct"]
+OPENROUTER_VISION = ["nvidia/nemotron-3.5-super-vl:free", "qwen/qwen2.5-vl-72b-instruct:free"]
+
+
+async def ocr(image_url: str = "", image_b64: str = "", model: str = "") -> dict:
     if not image_url and not image_b64:
         raise ValueError("Send image_url or image_b64")
     if image_b64 and not image_b64.startswith("data:"):
         image_b64 = "data:image/jpeg;base64," + image_b64
     src = image_url or image_b64
-    body = {"model": model, "temperature": 0, "max_tokens": 2000,
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": OCR_PROMPT},
-                {"type": "image_url", "image_url": {"url": src}}]}]}
+    msgs = [{"role": "user", "content": [
+        {"type": "text", "text": OCR_PROMPT},
+        {"type": "image_url", "image_url": {"url": src}}]}]
+    lanes = [("https://api.groq.com/openai/v1", config.GROQ_KEY, GROQ_VISION)]
+    if config.OPENROUTER_KEY:
+        lanes.append(("https://openrouter.ai/api/v1", config.OPENROUTER_KEY, OPENROUTER_VISION))
+    tried, last = [], "no vision lane configured"
     async with httpx.AsyncClient(timeout=90) as c:
-        r = await c.post("https://api.groq.com/openai/v1/chat/completions",
-                         headers={"Authorization": f"Bearer {config.GROQ_KEY}"}, json=body)
-    if r.status_code != 200:
-        raise ValueError(f"OCR model answered {r.status_code}: {r.text[:160]}")
-    d = r.json()
-    return {"text": d["choices"][0]["message"]["content"], "model": model}
+        for base, key, models in lanes:
+            if not key:
+                continue
+            for m in ([model] if model else models):
+                body = {"model": m, "temperature": 0, "max_tokens": 2000, "messages": msgs}
+                r = await c.post(f"{base}/chat/completions",
+                                 headers={"Authorization": f"Bearer {key}"}, json=body)
+                if r.status_code == 200:
+                    d = r.json()
+                    return {"text": d["choices"][0]["message"]["content"], "model": m}
+                tried.append(f"{m}:{r.status_code}")
+                last = r.text[:120]
+    raise ValueError(f"No vision model answered ({', '.join(tried)}). {last}")

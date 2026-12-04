@@ -22,9 +22,8 @@ def context(aid: str) -> dict:
     acc = db.one("SELECT id,email,name,company,plan,created_at FROM accounts WHERE id=?", [aid]) or {}
     plan = acc.get("plan", "free")
     lim = plans.limits(plan)
-    day = int(time.time()) // 86400
-    usage = {r["product"]: r["n"] for r in db.rows(
-        "SELECT product, SUM(n) n FROM usage WHERE account_id=? AND day=? GROUP BY product", [aid, day])}
+    usage = {r["service"]: r["n"] for r in db.rows(
+        "SELECT service, SUM(units) n FROM usage WHERE account_id=? GROUP BY service", [aid])}
     prods = {r["product"]: bool(r["enabled"]) for r in db.rows(
         "SELECT product, enabled FROM products WHERE account_id=?", [aid])}
     files = db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id=?", [aid]) or {}
@@ -59,7 +58,7 @@ def diagnose(aid: str) -> dict:
     def add(level, title, detail, fix):
         out.append({"level": level, "title": title, "detail": detail, "fix": fix})
 
-    calls = sum(v for k, v in use.items() if k != "ai_tokens")
+    calls = sum(v for k, v in use.items() if k not in ("ai_tokens",))
     if calls > lim["calls_day"] * 0.8:
         add("warn", "Daily calls nearly used", f"{calls} of {lim['calls_day']} used today.",
             "Upgrade the plan or cache responses on your side.")
