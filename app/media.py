@@ -39,10 +39,9 @@ OCR_PROMPT = ("Extract every piece of text from this image exactly as it appears
               "If there is no text, say 'No text found'. Do not describe the picture.")
 
 
-GROQ_VISION = ["meta-llama/llama-4-maverick-17b-128e-instruct",
-               "meta-llama/llama-4-scout-17b-16e-instruct",
-               "qwen/qwen3-vl-32b-instruct"]
-OPENROUTER_VISION = ["nvidia/nemotron-3.5-super-vl:free", "qwen/qwen2.5-vl-72b-instruct:free"]
+GROQ_VISION = []
+OPENROUTER_VISION = ["meta-llama/llama-4-maverick", "meta-llama/llama-4-scout",
+                     "mistralai/pixtral-large-2502", "deepseek/deepseek-v4-flash-vision-exp"]
 
 
 async def ocr(image_url: str = "", image_b64: str = "", model: str = "") -> dict:
