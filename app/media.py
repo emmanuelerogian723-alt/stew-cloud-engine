@@ -62,9 +62,12 @@ async def ocr(image_url: str = "", image_b64: str = "", model: str = "") -> dict
             if not key:
                 continue
             for m in ([model] if model else models):
-                body = {"model": m, "temperature": 0, "max_tokens": 2000, "messages": msgs}
-                r = await c.post(f"{base}/chat/completions",
-                                 headers={"Authorization": f"Bearer {key}"}, json=body)
+                for cap in (700, 250):
+                    body = {"model": m, "temperature": 0, "max_tokens": cap, "messages": msgs}
+                    r = await c.post(f"{base}/chat/completions",
+                                     headers={"Authorization": f"Bearer {key}"}, json=body)
+                    if r.status_code != 402:
+                        break
                 if r.status_code == 200:
                     d = r.json()
                     return {"text": d["choices"][0]["message"]["content"], "model": m}
