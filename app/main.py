@@ -1058,7 +1058,7 @@ async def vpn_howto():
     return {"how_to": vpnmod.HOW_TO, "countries": [{"code": c["code"], "name": c["name"], "city": c["city"]} for c in vpnmod.COUNTRIES]}
 
 # ───────────────────────── Stew Guard
-from . import guard as guardmod, ops, reputation
+from . import guard as guardmod, ops, reputation, guard_ai
 
 class GuardCodeIn(BaseModel):
     code: str
@@ -1097,6 +1097,67 @@ class CaptchaConsumeIn(BaseModel):
 
 class GuardOriginsIn(BaseModel):
     origins: list[str]
+
+class GuardAiIn(BaseModel):
+    code: str = ""
+    name: str = "snippet"
+    language: str = ""
+    url: str = ""
+    repo: str = ""
+
+@app.post("/v1/guard/scan/ai")
+async def guard_scan_ai(b: GuardAiIn, a=Depends(auth.require("ai"))):
+    """AI security review of pasted code, or of code fetched from a link."""
+    auth.meter(a["aid"], "ai")
+    try:
+        if b.code.strip():
+            out = await asyncio.to_thread(guard_ai.review, b.code, b.name, b.language)
+            return out
+        target = b.repo or b.url
+        if not target:
+            raise HTTPException(400, "Send code, a repo URL, or a file URL")
+        files = await asyncio.to_thread(guard_ai.fetch, target)
+        results = []
+        for f in files[:3]:
+            try:
+                r = await asyncio.to_thread(guard_ai.review, f["content"], f["path"])
+                r.pop("ok", None)
+                results.append(r)
+            except RuntimeError as e:
+                results.append({"name": f["path"], "summary": str(e), "findings": [], "score": None})
+        return {"ok": True, "source": target, "files": results,
+                "findings": sum(len(r.get("findings") or []) for r in results)}
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+@app.post("/v1/guard/scan/upload")
+async def guard_scan_upload(file: UploadFile = File(...), a=Depends(auth.require("ai"))):
+    """Upload a source file and get the static scan plus an AI review."""
+    auth.meter(a["aid"], "ai")
+    raw = await file.read()
+    if len(raw) > 400_000:
+        raise HTTPException(413, "File is larger than 400 KB")
+    try:
+        code = raw.decode("utf-8", "replace")
+    except Exception:
+        raise HTTPException(400, "That file is not text")
+    name = file.filename or "upload"
+    static = await asyncio.to_thread(guardmod.scan_code, a["aid"], code, name)
+    ai = None
+    try:
+        ai = await asyncio.to_thread(guard_ai.review, code, name)
+        ai.pop("ok", None)
+    except Exception as e:
+        ai = {"summary": f"AI review unavailable: {type(e).__name__}", "findings": [], "score": None}
+    return {"ok": True, "name": name, "static": static, "ai": ai}
+
+@app.get("/v1/guard/ai/status")
+def guard_ai_status(a=Depends(auth.console_account)):
+    return {"available": guard_ai.available(), "models": guard_ai.CHAIN}
 
 @app.post("/v1/guard/scan/code")
 async def guard_code(b: GuardCodeIn, a=Depends(auth.require("ai"))):

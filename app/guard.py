@@ -237,6 +237,24 @@ def _settings(site_key: str):
     return row, json.loads(row.get("origins") or "[]")
 
 
+def _puzzle() -> tuple[str, str, str]:
+    """Pick a puzzle. The answer is only ever stored on the server."""
+    import random
+    kind = random.choice(["sum", "product", "diff", "largest"])
+    if kind == "sum":
+        a, b = random.randint(2, 19), random.randint(2, 19)
+        return kind, f"{a} + {b} = ?", str(a + b)
+    if kind == "product":
+        a, b = random.randint(2, 9), random.randint(2, 9)
+        return kind, f"{a} x {b} = ?", str(a * b)
+    if kind == "diff":
+        a, b = random.randint(9, 24), random.randint(1, 8)
+        return kind, f"{a} - {b} = ?", str(a - b)
+    nums = random.sample(range(3, 40), 3)
+    big = max(nums)
+    return kind, "largest of " + ", ".join(map(str, nums)) + " = ?", str(big)
+
+
 def captcha_issue(site_key, origin="", ip=""):
     """Mint a challenge. The operands never leave the database."""
     if not _rl("issue:sk:" + site_key, 120):
@@ -246,14 +264,14 @@ def captcha_issue(site_key, origin="", ip=""):
     _, allow = _settings(site_key)
     if not _origin_ok(origin, allow):
         raise PermissionError(f"Origin {origin or '(none)'} is not allowed for this site key")
-    a, b = secrets.randbelow(9) + 2, secrets.randbelow(9) + 2
+    kind, prompt, answer = _puzzle()
     cid = "ch_" + secrets.token_hex(16)
     now = int(time.time())
     seed = secrets.token_hex(8)
     db.run("INSERT INTO guard_challenges(id,site_key,answer,exp,used,origin,pow_seed,ip,created_at) "
            "VALUES(?,?,?,?,0,?,?,?,?)",
-           [cid, site_key, str(a + b), now + CHALLENGE_TTL, origin or "", seed, ip or "", now])
-    return {"challenge_id": cid, "question": f"{a} + {b}", "expires": now + CHALLENGE_TTL,
+           [cid, site_key, answer, now + CHALLENGE_TTL, origin or "", seed, ip or "", now])
+    return {"challenge_id": cid, "question": prompt, "prompt": prompt, "kind": kind, "expires": now + CHALLENGE_TTL,
             "pow": {"seed": seed, "difficulty": DIFFICULTY}, "site_key": site_key,
             "min_ms": MIN_SOLVE_MS}
 

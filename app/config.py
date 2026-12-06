@@ -37,6 +37,6 @@ PRISMA_TOKEN    = env("PRISMA_SERVICE_TOKEN")
 OWNER_EMAILS = [e.strip().lower() for e in env("OWNER_EMAILS", "emmanuelerogian723@gmail.com").split(",") if e.strip()]
 
 # model gateway upstreams
-OPENROUTER_KEY = env("OPENROUTER_API_KEY")
+OPENROUTER_KEY  = env("OPENROUTER_API_KEY_2") or env("OPENROUTER_API_KEY")
 HF_TOKEN        = env("HF_TOKEN")
 GUARD_SECRET    = env("GUARD_SECRET")
