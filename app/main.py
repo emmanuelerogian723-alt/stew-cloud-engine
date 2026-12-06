@@ -1148,6 +1148,10 @@ class IpBlockIn(BaseModel):
     reason: str = ""
     hours: int = 0
 
+@app.get("/v1/guard/ip/blocks")
+def guard_ip_blocks(a=Depends(auth.console_account)):
+    return reputation.blocks(a["aid"])
+
 @app.get("/v1/guard/ip/{ip}")
 def guard_ip(ip: str, refresh: bool = False, a=Depends(auth.console_account)):
     return reputation.lookup(ip, refresh=refresh)
@@ -1162,10 +1166,6 @@ def guard_ip_block(b: IpBlockIn, a=Depends(auth.console_account)):
 @app.delete("/v1/guard/ip/block/{ip}")
 def guard_ip_unblock(ip: str, a=Depends(auth.console_account)):
     return reputation.unblock(a["aid"], ip)
-
-@app.get("/v1/guard/ip/blocks")
-def guard_ip_blocks(a=Depends(auth.console_account)):
-    return reputation.blocks(a["aid"])
 
 @app.get("/v1/guard/threats")
 def guard_threats(a=Depends(auth.console_account)):
