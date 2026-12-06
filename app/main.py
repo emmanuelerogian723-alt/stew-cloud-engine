@@ -817,3 +817,140 @@ async def aws_disconnect(a=Depends(auth.console_account)):
     if not is_owner(a):
         raise HTTPException(403, "Only the workspace owner can disconnect AWS")
     return await asyncio.to_thread(awsconnect.disconnect, a["aid"])
+
+# ───────────────────────── Stew VPN (WireGuard control plane)
+from . import vpn as vpnmod
+from .providers import is_owner as _is_owner
+from fastapi.responses import PlainTextResponse as _Plain, Response as _Resp
+
+class VpnPeerIn(BaseModel):
+    country: str
+    device: str = "device"
+    ttl_days: int = 30
+
+class VpnNodeIn(BaseModel):
+    country: str
+    host: str
+    port: int = 51820
+    public_key: str
+    capacity: int = 200
+
+@app.get("/v1/vpn/regions")
+async def vpn_regions(a=Depends(auth.require("network"))):
+    return {"regions": vpnmod.regions(a["plan"]), "devices": vpnmod.DEVICES.get(a["plan"], 1)}
+
+@app.get("/v1/vpn/peers")
+async def vpn_peers(a=Depends(auth.require("network"))):
+    return {"peers": vpnmod.peers(a["aid"])}
+
+@app.post("/v1/vpn/peers")
+async def vpn_new_peer(b: VpnPeerIn, a=Depends(auth.require("network"))):
+    try:
+        out = await asyncio.to_thread(vpnmod.create_peer, a["aid"], a["plan"], b.country, b.device, b.ttl_days)
+    except LookupError as e:
+        raise HTTPException(409, str(e))
+    except PermissionError as e:
+        raise HTTPException(402, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    auth.meter(a["aid"], "network")
+    return out
+
+@app.delete("/v1/vpn/peers/{pid}")
+async def vpn_del_peer(pid: str, a=Depends(auth.require("network"))):
+    return await asyncio.to_thread(vpnmod.revoke, a["aid"], pid)
+
+@app.get("/v1/vpn/peers/{pid}/config")
+async def vpn_peer_config(pid: str, a=Depends(auth.require("network"))):
+    try:
+        txt = await asyncio.to_thread(vpnmod.config_text, a["aid"], pid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return _Plain(txt, media_type="text/plain")
+
+@app.get("/v1/vpn/peers/{pid}/qr")
+async def vpn_peer_qr(pid: str, a=Depends(auth.require("network"))):
+    try:
+        txt = await asyncio.to_thread(vpnmod.config_text, a["aid"], pid)
+        svg = await asyncio.to_thread(vpnmod.qr_svg, txt)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return _Resp(svg, media_type="image/svg+xml")
+
+@app.post("/v1/vpn/nodes")
+async def vpn_register_node(b: VpnNodeIn, a=Depends(auth.console_account)):
+    if not _is_owner(a):
+        raise HTTPException(403, "Owner only")
+    try:
+        return await asyncio.to_thread(vpnmod.register_node, b.country, b.host, b.port, b.public_key, b.capacity)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+# ───────────────────────── Bus: runtime for AI agents
+from . import bus as busmod
+
+class BusSessionIn(BaseModel):
+    agent: str = "agent"
+    ttl: int = 3600
+    meta: dict | None = None
+
+class BusMsgIn(BaseModel):
+    topic: str = "default"
+    payload: dict | None = None
+    session_id: str | None = None
+    delay: int = 0
+
+class BusLeaseIn(BaseModel):
+    topic: str | None = None
+    limit: int = 10
+    timeout: int = 60
+
+class BusAckIn(BaseModel):
+    ok: bool = True
+    result: dict | None = None
+
+class BusToolIn(BaseModel):
+    name: str
+    schema: dict | None = None
+    url: str = ""
+
+@app.post("/v1/bus/sessions")
+async def bus_start(b: BusSessionIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.start, a["aid"], b.agent, b.ttl, b.meta)
+
+@app.get("/v1/bus/sessions")
+async def bus_sessions(a=Depends(auth.require("ai"))):
+    return {"sessions": await asyncio.to_thread(busmod.sessions, a["aid"])}
+
+@app.post("/v1/bus/sessions/{sid}/heartbeat")
+async def bus_beat(sid: str, a=Depends(auth.require("ai"))):
+    try: return await asyncio.to_thread(busmod.heartbeat, a["aid"], sid)
+    except ValueError as e: raise HTTPException(404, str(e))
+
+@app.delete("/v1/bus/sessions/{sid}")
+async def bus_end(sid: str, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.end, a["aid"], sid)
+
+@app.post("/v1/bus/queue")
+async def bus_push(b: BusMsgIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.enqueue, a["aid"], b.topic, b.payload, b.session_id, b.delay)
+
+@app.post("/v1/bus/queue/lease")
+async def bus_lease(b: BusLeaseIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.lease, a["aid"], b.topic, b.limit, b.timeout)
+
+@app.post("/v1/bus/queue/{mid}/ack")
+async def bus_ack(mid: str, b: BusAckIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.ack, a["aid"], mid, b.ok, b.result)
+
+@app.get("/v1/bus/stats")
+async def bus_stats(a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.stats, a["aid"])
+
+@app.post("/v1/bus/tools")
+async def bus_tool(b: BusToolIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(busmod.add_tool, a["aid"], b.name, b.schema, b.url)
+
+@app.get("/v1/bus/tools")
+async def bus_tools(a=Depends(auth.require("ai"))):
+    return {"tools": await asyncio.to_thread(busmod.tools, a["aid"])}

@@ -8,3 +8,5 @@ onnxruntime>=1.18
 numpy>=1.26
 tokenizers>=0.15
 cryptography>=42
+cryptography>=42
+qrcode>=7.4
