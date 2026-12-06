@@ -32,7 +32,13 @@ TOOLS = [
   T("stew_usage", "Show today's usage and plan limits.", {}),
 ]
 
+_REQ = {t["name"]: t["inputSchema"].get("required", []) for t in TOOLS} if "TOOLS" in globals() else {}
+
 async def _call(aid, plan, name, a):
+    need = _REQ.get(name, [])
+    missing = [k for k in need if k not in a or a[k] in (None, "")]
+    if missing:
+        raise ValueError(f"{name} needs: " + ", ".join(missing))
     if name == "stew_memory_set": await asyncio.to_thread(memory.put, aid, a["key"], a["value"], a.get("ttl")); return "saved"
     if name == "stew_memory_get": return await asyncio.to_thread(memory.get, aid, a["key"])
     if name == "stew_db_query": return await asyncio.to_thread(tenant.execute, aid, a["sql"], a.get("args"))

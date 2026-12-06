@@ -1,7 +1,7 @@
 """The console API: real accounts, real sign in, product subscriptions and one overview call."""
 import asyncio, json, secrets, time
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, AliasChoices, Field
 from . import auth, billing, db, mail, plans, storage
 
 router = APIRouter()
@@ -202,7 +202,7 @@ async def activity(days: int = 30, a=Depends(auth.console_account)):
 class KeyIn(BaseModel):
     model_config = {"extra": "forbid"}  # an unknown field must be a 422, never a master key
 
-    label: str = "key"
+    label: str = Field(default="key", validation_alias=AliasChoices("label", "name"))
     scopes: list[str] | None = None
     product: str | None = None      # convenience alias for scopes=["ai"]
     expires_in_days: int | None = None

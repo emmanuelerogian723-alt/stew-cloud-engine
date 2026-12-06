@@ -1,14 +1,20 @@
 """Stew Compute: run short code snippets in an isolated subprocess with hard CPU, memory and time limits."""
 import asyncio, os, resource, shutil, sys, tempfile, textwrap
 
-LANGS = {"python": [sys.executable, "-I", "-S"], "javascript": ["node"], "bash": ["bash", "--noprofile", "--norc"]}
+LANGS = {"python": [sys.executable, "-I", "-S"], "javascript": ["node", "--max-old-space-size=384"], "bash": ["bash", "--noprofile", "--norc"]}
 EXT = {"python": ".py", "javascript": ".js", "bash": ".sh"}
 
-def _limits():
+def _limits(language: str = "python"):
     resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
-    resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
+    # V8 reserves a huge virtual range at startup, so RLIMIT_AS kills it instantly.
+    # JavaScript is capped by --max-old-space-size instead, python by RLIMIT_AS.
+    if language == "javascript":
+        procs = 256
+    else:
+        procs = 32
+        resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_NPROC, (32, 32))
+    resource.setrlimit(resource.RLIMIT_NPROC, (procs, procs))
 
 async def run(language: str, code: str, stdin: str = "", timeout: int = 8, network: bool = True) -> dict:
     language = language.lower()
@@ -31,7 +37,7 @@ async def run(language: str, code: str, stdin: str = "", timeout: int = 8, netwo
         try:
             p = await asyncio.create_subprocess_exec(*cmd, cwd=d, env=env,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                preexec_fn=_limits)
+                preexec_fn=lambda: _limits(language))
         except FileNotFoundError:
             raise ValueError(f"{language} is not installed on this node")
         try:

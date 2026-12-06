@@ -169,7 +169,12 @@ def console_account(request: Request) -> dict:
     if s:
         request.state.acct = s
         return s
-    return current(request)
+    acct = current(request)
+    scopes = [x.strip() for x in (acct.get("scopes") or "").split(",") if x.strip()]
+    if "*" not in scopes:
+        raise HTTPException(403, "This key is scoped to " + (", ".join(scopes) or "nothing") +
+                            ". The console needs a signed-in session or a full-access key, and scoped keys cannot mint keys.")
+    return acct
 
 def optional_key(request: Request) -> dict:
     """Authenticate if a key is present, otherwise continue anonymously (used by share links)."""

@@ -219,7 +219,11 @@ class SqlIn(BaseModel):
 
 @app.post("/v1/database/query")
 async def sql(b: SqlIn, a=Depends(auth.require("database"))):
-    out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args)
+    try:
+        out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args)
+    except Exception as e:
+        msg = str(e).split("\n")[0][:200]
+        raise HTTPException(400, f"SQL rejected: {msg}")
     auth.meter(a["aid"], "database", max(1, len(out["rows"])))
     return out
 
@@ -356,6 +360,11 @@ async def models(): return {"object": "list", "data": ai.MODELS}
 @app.post("/v1/chat/completions")
 async def chat(request: Request, a=Depends(auth.require("ai"))):
     body = await request.json()
+    from . import gateway as _gw
+    known = set(ai.ALIASES) | {m["id"] for m in ai.MODELS} | set(_gw.BY_ID)
+    mid = body.get("model", "stew-auto")
+    if mid not in known:
+        raise HTTPException(400, f"Unknown model '{mid}'. Use one of: " + ", ".join(sorted(known)[:12]))
     cap = plans.limits(a["plan"])["ai_tokens_month"]
     used = db.one("SELECT COALESCE(SUM(units),0) n FROM usage WHERE account_id=? AND service='ai_tokens' AND day>=?", [a["aid"], auth.today()[:8] + "01"])["n"]
     if used >= cap: raise HTTPException(402, "Monthly AI token allowance reached. Upgrade your plan.")
@@ -954,3 +963,35 @@ async def bus_tool(b: BusToolIn, a=Depends(auth.require("ai"))):
 @app.get("/v1/bus/tools")
 async def bus_tools(a=Depends(auth.require("ai"))):
     return {"tools": await asyncio.to_thread(busmod.tools, a["aid"])}
+
+# ───────────────────────── missing pieces from the audit
+@app.delete("/v1/jobs/{jid}")
+async def job_cancel(jid: str, a=Depends(auth.require("jobs"))):
+    row = db.one("SELECT id,status FROM jobs WHERE id=? AND account_id=?", [jid, a["aid"]])
+    if not row:
+        raise HTTPException(404, "No such job")
+    if row["status"] in ("done", "failed"):
+        raise HTTPException(409, f"Job is already {row['status']}")
+    db.run("UPDATE jobs SET status='cancelled' WHERE id=? AND account_id=?", [jid, a["aid"]])
+    return {"id": jid, "status": "cancelled"}
+
+@app.delete("/v1/vector/collections/{name}")
+async def collection_delete(name: str, a=Depends(auth.require("vector"))):
+    db.run("DELETE FROM vectors WHERE account_id=? AND collection=?", [a["aid"], name])
+    return {"deleted": name}
+
+@app.get("/v1/keys")
+async def list_keys(a=Depends(auth.any_key)):
+    return {"keys": db.rows("SELECT id,label,prefix,scopes,revoked,created_at,expires_at,last_used FROM api_keys WHERE account_id=? ORDER BY created_at DESC", [a["aid"]])}
+
+@app.get("/v1/compute/packages")
+async def compute_packages(a=Depends(auth.require("compute"))):
+    import importlib
+    names = ["numpy", "requests", "bs4", "dateutil", "lxml", "httpx", "json", "re", "sqlite3", "csv", "math", "random"]
+    out = []
+    for n in names:
+        try:
+            importlib.import_module(n); out.append(n)
+        except Exception:
+            pass
+    return {"preinstalled": out, "pip": "pip install is blocked on this node; use the preinstalled set or run code that needs nothing extra"}
