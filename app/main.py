@@ -1151,3 +1151,12 @@ async def backup_now(a=Depends(auth.require("database"))):
 @app.get("/v1/database/backups")
 async def backup_list(a=Depends(auth.require("database"))):
     return {"backups": await asyncio.to_thread(ops.backups, a["aid"])}
+
+class AlertIn(BaseModel):
+    webhook: str
+
+@app.post("/v1/monitors/{mid}/alert")
+async def monitor_alert(mid: str, b: AlertIn, a=Depends(auth.require("network"))):
+    if not b.webhook.startswith("https://"):
+        raise HTTPException(400, "The alert webhook must be an https URL")
+    return await asyncio.to_thread(ops.set_webhook, a["aid"], mid, b.webhook)
