@@ -1047,7 +1047,7 @@ async def vpn_howto():
     return {"how_to": vpnmod.HOW_TO, "countries": [{"code": c["code"], "name": c["name"], "city": c["city"]} for c in vpnmod.COUNTRIES]}
 
 # ───────────────────────── Stew Guard
-from . import guard as guardmod, ops
+from . import guard as guardmod, ops, reputation
 
 class GuardCodeIn(BaseModel):
     code: str
@@ -1142,6 +1142,45 @@ async def captcha_verify(b: CaptchaVerifyIn, request: Request):
     except guardmod.RateLimited as e: raise HTTPException(429, str(e), headers={"Retry-After": "60"})
     except PermissionError as e: raise HTTPException(403, str(e))
     except ValueError as e: raise HTTPException(400, str(e))
+
+class IpBlockIn(BaseModel):
+    ip: str
+    reason: str = ""
+    hours: int = 0
+
+@app.get("/v1/guard/ip/{ip}")
+def guard_ip(ip: str, refresh: bool = False, a=Depends(auth.console_account)):
+    return reputation.lookup(ip, refresh=refresh)
+
+@app.post("/v1/guard/ip/block")
+def guard_ip_block(b: IpBlockIn, a=Depends(auth.console_account)):
+    try:
+        return reputation.block(a["aid"], b.ip, b.reason, b.hours)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+@app.delete("/v1/guard/ip/block/{ip}")
+def guard_ip_unblock(ip: str, a=Depends(auth.console_account)):
+    return reputation.unblock(a["aid"], ip)
+
+@app.get("/v1/guard/ip/blocks")
+def guard_ip_blocks(a=Depends(auth.console_account)):
+    return reputation.blocks(a["aid"])
+
+@app.get("/v1/guard/threats")
+def guard_threats(a=Depends(auth.console_account)):
+    return reputation.threats(a["aid"])
+
+@app.get("/v1/guard/events")
+def guard_events_list(limit: int = 40, kind: str = "", a=Depends(auth.console_account)):
+    sql = "SELECT kind, severity, ip, path, detail, ts FROM guard_events WHERE account_id=?"
+    args = [a["aid"]]
+    if kind:
+        sql += " AND kind=?"
+        args.append(kind)
+    sql += " ORDER BY ts DESC LIMIT ?"
+    args.append(max(1, min(200, limit)))
+    return {"events": db.rows(sql, args)}
 
 @app.post("/v1/guard/captcha/consume")
 async def captcha_consume(b: CaptchaConsumeIn, request: Request):

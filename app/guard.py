@@ -6,7 +6,7 @@ challenges that a server can verify without a session.
 """
 import base64, hashlib, hmac, json, re, secrets, time
 import httpx
-from . import config, db
+from . import config, db, reputation
 
 def init():
     for sql in (
@@ -273,6 +273,12 @@ def captcha_verify(site_key, challenge_id, answer, pow_nonce="", signals=None, o
     now = int(time.time())
     if now > int(row["exp"]):
         raise ValueError("Challenge expired")
+    # reputation runs before behaviour: a blocked or anonymised address is refused outright
+    rep = reputation.ip_signals(ip) if ip else {"risk": 0, "blocked": False, "reasons": []}
+    if rep.get("blocked"):
+        record_event(row["site_key"], "captcha_blocked", "high", ip, origin, "; ".join(rep.get("reasons") or [])[:300])
+        return {"ok": False, "verdict": "blocked", "reason": "this address is blocked",
+                "signals": {"verdict": "blocked", "score": 100, "reasons": rep.get("reasons") or []}}
     _, allow = _settings(site_key)
     if not _origin_ok(origin or row["origin"], allow):
         raise PermissionError("Origin is not allowed for this site key")
@@ -287,7 +293,7 @@ def captcha_verify(site_key, challenge_id, answer, pow_nonce="", signals=None, o
     if not hmac.compare_digest(str(answer).strip(), str(row["answer"])):
         return {"ok": False, "verdict": "human", "reason": "wrong answer",
                 "signals": {"verdict": "human", "score": 0, "reasons": ["arithmetic was wrong"]}}
-    verdict = detect(signals or {}, {"ip": ip, "origin": origin})
+    verdict = detect(signals or {}, {"ip": ip, "origin": origin, "reputation": rep})
     if verdict["verdict"] != "human" or verdict["score"] >= PASS_SCORE:
         record_event(row["site_key"], "captcha_" + verdict["verdict"], "high", ip, origin,
                      "; ".join(verdict["reasons"])[:300])
@@ -438,8 +444,16 @@ def detect(signals: dict, meta: dict | None = None) -> dict:
         score += 15; why.append("page was open for less than a second")
     if s.get("visible") is False:
         score += 10; why.append("page was hidden while being solved")
-    if meta.get("ip") and _datacenter(meta["ip"]):
-        score += 20; why.append("request came from a hosting network, not a consumer line")
+    rep = meta.get("reputation") or {}
+    ip_risk = int(rep.get("risk") or 0)
+    if ip_risk >= 50:
+        fail("address reputation is poor: " + "; ".join(rep.get("reasons") or [])[:120])
+    elif ip_risk >= 30:
+        score += 25; why.append("address looks like a hosting network, not a consumer line")
+    elif ip_risk >= 15:
+        score += 10; why.append("address has a weak reputation signal")
+    if rep.get("classification") == "anonymizer":
+        fail("request came from a known anonymising proxy")
     score = max(0, min(100, score))
     if fails:
         return {"score": 100, "verdict": "bot", "kind": kind or "script",
