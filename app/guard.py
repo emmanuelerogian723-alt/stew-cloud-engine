@@ -140,7 +140,7 @@ def captcha_issue(site_key, origin=""):
     token = base64.urlsafe_b64encode(payload.encode()).decode() + "." + _sig(payload)
     return {"token": token, "question": f"{a} + {b}", "expires": exp, "origin": origin}
 
-def captcha_verify(site_key, token, answer):
+def captcha_verify(site_key, token, answer, signals=None):
     try:
         raw, sig = token.split(".")
         payload = base64.urlsafe_b64decode(raw.encode()).decode()
@@ -152,5 +152,62 @@ def captcha_verify(site_key, token, answer):
     if sk != site_key: raise ValueError("Token belongs to another site key")
     if int(exp) < int(time.time()): raise ValueError("Challenge expired")
     if str(int(answer)) != str(int(a) + int(b)):
-        return {"ok": False, "reason": "wrong answer"}
-    return {"ok": True, "pass_token": base64.urlsafe_b64encode(f"{site_key}|{int(time.time()) + 600}".encode()).decode() + "." + _sig(site_key + "|pass")}
+        return {"ok": False, "reason": "wrong answer", "verdict": "human"}
+    human = detect(signals or {})
+    if human["verdict"] == "bot":
+        return {"ok": False, "reason": "the gate scored this as a bot", "verdict": "bot", "signals": human}
+    return {"ok": True, "verdict": human["verdict"], "signals": human, "pass_token": base64.urlsafe_b64encode(f"{site_key}|{int(time.time()) + 600}".encode()).decode() + "." + _sig(site_key + "|pass")}
+
+
+# ── sensors: is this a human, a script, or an AI agent? ──────────────────
+BOT_UA = ("bot", "crawler", "spider", "headless", "phantom", "selenium", "puppeteer",
+          "playwright", "python-requests", "curl/", "wget", "go-http", "java/", "okhttp",
+          "scrapy", "httpclient", "axios", "node-fetch", "postman")
+AI_UA = ("gptbot", "claudebot", "anthropic", "perplexity", "ccbot", "bytespider",
+         "google-extended", "applebot-extended", "meta-external", "cohere", "youbot",
+         "diffbot", "omgili", "chatgpt-user", "claude-web")
+
+def detect(signals: dict) -> dict:
+    """Score a request as human, script or AI agent. Reasons are always returned."""
+    s = signals or {}
+    ua = (s.get("ua") or "").lower()
+    h = s.get("headers") or {}
+    h = {str(k).lower(): str(v) for k, v in h.items()}
+    pts = s.get("points") or []
+    dur = float(s.get("duration_ms") or 0)
+    score, why, kind = 0, [], "browser"
+
+    if not ua:
+        score += 45; why.append("no user agent at all")
+    elif any(k in ua for k in AI_UA):
+        score += 95; why.append("user agent identifies an AI crawler"); kind = "ai_agent"
+    elif any(k in ua for k in BOT_UA):
+        score += 75; why.append("user agent is a known automation client"); kind = "script"
+    if h.get("accept-language") in (None, "", "*"):
+        score += 20; why.append("no accept-language header")
+    if "sec-ch-ua" not in h and "firefox" not in ua:
+        score += 12; why.append("no client hints, unusual for a real browser")
+    if h.get("sec-fetch-mode") is None:
+        score += 10; why.append("no sec-fetch metadata")
+    if len(pts) >= 6:
+        xs = [float(p[0]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+        ys = [float(p[1]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if xs:
+            span = max(max(xs) - min(xs), max(ys) - min(ys))
+            steps = len(xs)
+            if span < 3:
+                score += 25; why.append("pointer barely moved")
+            if steps > 3 and dur and steps / max(dur, 1) > 1.2:
+                score += 20; why.append("pointer moved faster than a hand can")
+            jitter = len(set((round(x), round(y)) for x, y in zip(xs, ys)))
+            if jitter >= 5 and 300 <= dur <= 30000:
+                score -= 25; why.append("pointer path looks human")
+    else:
+        score += 20; why.append("no pointer evidence")
+    if 800 <= dur <= 60000:
+        score -= 10
+    elif dur and dur < 250:
+        score += 25; why.append("answered far too quickly")
+    score = max(0, min(100, score))
+    verdict = "bot" if score >= 70 else "suspicious" if score >= 40 else "human"
+    return {"score": score, "verdict": verdict, "kind": kind, "reasons": why or ["nothing suspicious"]}

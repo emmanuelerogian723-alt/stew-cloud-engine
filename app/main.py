@@ -1075,6 +1075,7 @@ class CaptchaVerifyIn(BaseModel):
     site_key: str
     token: str
     answer: str
+    signals: dict | None = None
 
 @app.post("/v1/guard/scan/code")
 async def guard_code(b: GuardCodeIn, a=Depends(auth.require("ai"))):
@@ -1110,7 +1111,7 @@ async def captcha_issue(b: CaptchaIn):
 
 @app.post("/v1/guard/captcha/verify")
 async def captcha_verify(b: CaptchaVerifyIn):
-    try: return await asyncio.to_thread(guardmod.captcha_verify, b.site_key, b.token, b.answer)
+    try: return await asyncio.to_thread(guardmod.captcha_verify, b.site_key, b.token, b.answer, getattr(b, 'signals', None))
     except ValueError as e: raise HTTPException(400, str(e))
 
 # ───────────────────────── monitors, logs, backups
@@ -1160,3 +1161,16 @@ async def monitor_alert(mid: str, b: AlertIn, a=Depends(auth.require("network"))
     if not b.webhook.startswith("https://"):
         raise HTTPException(400, "The alert webhook must be an https URL")
     return await asyncio.to_thread(ops.set_webhook, a["aid"], mid, b.webhook)
+
+class DetectIn(BaseModel):
+    ua: str = ""
+    headers: dict = {}
+    points: list = []
+    duration_ms: float = 0
+
+@app.post("/v1/guard/detect")
+async def guard_detect(b: DetectIn, a=Depends(auth.require("network"))):
+    out = guardmod.detect(b.model_dump())
+    guardmod.record_event(a["aid"], f"detect:{out['verdict']}", "high" if out["verdict"] == "bot" else "low",
+                          "", "", out["kind"] + " score " + str(out["score"]))
+    return out
