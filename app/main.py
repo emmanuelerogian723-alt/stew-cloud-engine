@@ -1056,6 +1056,7 @@ class GuardCodeIn(BaseModel):
 class GuardPkgIn(BaseModel):
     package: str
     version: str = ""
+    ecosystem: str = "auto"
 
 class GuardUrlIn(BaseModel):
     url: str
@@ -1073,9 +1074,18 @@ class CaptchaIn(BaseModel):
 
 class CaptchaVerifyIn(BaseModel):
     site_key: str
-    token: str
+    challenge_id: str
     answer: str
+    pow_nonce: str = ""
     signals: dict | None = None
+
+class CaptchaConsumeIn(BaseModel):
+    site_key: str
+    pass_token: str
+    origin: str = ""
+
+class GuardOriginsIn(BaseModel):
+    origins: list[str]
 
 @app.post("/v1/guard/scan/code")
 async def guard_code(b: GuardCodeIn, a=Depends(auth.require("ai"))):
@@ -1085,7 +1095,7 @@ async def guard_code(b: GuardCodeIn, a=Depends(auth.require("ai"))):
 @app.post("/v1/guard/scan/package")
 async def guard_pkg(b: GuardPkgIn, a=Depends(auth.require("ai"))):
     auth.meter(a["aid"], "ai")
-    return await asyncio.to_thread(guardmod.scan_package, a["aid"], b.package, b.version)
+    return await asyncio.to_thread(guardmod.scan_package, a["aid"], b.package, b.version, b.ecosystem)
 
 @app.post("/v1/guard/scan/url")
 async def guard_url(b: GuardUrlIn, a=Depends(auth.require("network"))):
@@ -1104,15 +1114,53 @@ async def guard_summary(a=Depends(auth.console_account)):
 async def guard_site_key(a=Depends(auth.console_account)):
     return await asyncio.to_thread(guardmod.site_key, a["aid"])
 
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for") or ""
+    return (fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")) or ""
+
+def _origin_of(request: Request, given: str = "") -> str:
+    return (given or request.headers.get("origin") or "").strip()
+
 @app.post("/v1/guard/captcha/issue")
-async def captcha_issue(b: CaptchaIn):
-    try: return await asyncio.to_thread(guardmod.captcha_issue, b.site_key, b.origin)
+async def captcha_issue(b: CaptchaIn, request: Request):
+    try:
+        return await asyncio.to_thread(guardmod.captcha_issue, b.site_key,
+                                       _origin_of(request, b.origin), _client_ip(request))
+    except guardmod.RateLimited as e: raise HTTPException(429, str(e), headers={"Retry-After": "60"})
+    except PermissionError as e: raise HTTPException(403, str(e))
     except ValueError as e: raise HTTPException(400, str(e))
 
 @app.post("/v1/guard/captcha/verify")
-async def captcha_verify(b: CaptchaVerifyIn):
-    try: return await asyncio.to_thread(guardmod.captcha_verify, b.site_key, b.token, b.answer, getattr(b, 'signals', None))
+async def captcha_verify(b: CaptchaVerifyIn, request: Request):
+    try:
+        sig = dict(b.signals or {})
+        # the real request headers outrank whatever the page reports about itself
+        sig["server"] = {"ua": request.headers.get("user-agent", ""),
+                         "headers": {k.lower(): v for k, v in request.headers.items()}}
+        return await asyncio.to_thread(guardmod.captcha_verify, b.site_key, b.challenge_id, b.answer,
+                                       b.pow_nonce, sig, _origin_of(request), _client_ip(request))
+    except guardmod.RateLimited as e: raise HTTPException(429, str(e), headers={"Retry-After": "60"})
+    except PermissionError as e: raise HTTPException(403, str(e))
     except ValueError as e: raise HTTPException(400, str(e))
+
+@app.post("/v1/guard/captcha/consume")
+async def captcha_consume(b: CaptchaConsumeIn, request: Request):
+    """A backend calls this to check a pass_token. Single use, server-side."""
+    try:
+        return await asyncio.to_thread(guardmod.captcha_consume, b.site_key, b.pass_token,
+                                       _origin_of(request, b.origin), _client_ip(request))
+    except guardmod.RateLimited as e: raise HTTPException(429, str(e), headers={"Retry-After": "60"})
+    except PermissionError as e: raise HTTPException(403, str(e))
+    except ValueError as e: raise HTTPException(400, str(e))
+
+@app.get("/v1/guard/origins")
+async def guard_origins_get(a=Depends(auth.console_account)):
+    row = await asyncio.to_thread(guardmod._settings, (await asyncio.to_thread(guardmod.site_key, a["aid"]))["site_key"])
+    return {"origins": row[1]}
+
+@app.post("/v1/guard/origins")
+async def guard_origins_set(b: GuardOriginsIn, a=Depends(auth.console_account)):
+    return await asyncio.to_thread(guardmod.set_origins, a["aid"], b.origins)
 
 # ───────────────────────── monitors, logs, backups
 class MonIn(BaseModel):

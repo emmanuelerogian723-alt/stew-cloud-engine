@@ -39,3 +39,4 @@ OWNER_EMAILS = [e.strip().lower() for e in env("OWNER_EMAILS", "emmanuelerogian7
 # model gateway upstreams
 OPENROUTER_KEY = env("OPENROUTER_API_KEY")
 HF_TOKEN        = env("HF_TOKEN")
+GUARD_SECRET    = env("GUARD_SECRET")
