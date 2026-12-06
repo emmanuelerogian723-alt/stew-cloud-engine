@@ -5,6 +5,7 @@ points at nothing is a lie. Register nodes with POST /v1/vpn/nodes (owner only).
 """
 import base64, hashlib, json, secrets, time
 from . import config, db, plans
+from . import vpn_nodes
 
 COUNTRIES = [
     {"code": "ng", "name": "Nigeria", "city": "Lagos", "lat": 6.52, "lon": 3.37, "min_plan": "free"},
@@ -59,7 +60,7 @@ def psk():
     return base64.b64encode(secrets.token_bytes(32)).decode()
 
 def _node(country):
-    return db.one("SELECT * FROM vpn_nodes WHERE country=? AND status='live' ORDER BY created_at DESC", [country])
+    return vpn_nodes.live_node(country)
 
 def regions(plan="free"):
     out = []
@@ -71,12 +72,9 @@ def regions(plan="free"):
                     "status": "live" if n else "planned"})
     return out
 
-def register_node(country, host, port, pubkey, capacity=200):
+def register_node(country, host, port, pubkey, capacity=200, agent_port=9100):
     if not any(c["code"] == country for c in COUNTRIES): raise ValueError("Unknown country")
-    nid = "node_" + secrets.token_hex(5)
-    db.run("INSERT INTO vpn_nodes(id,country,host,port,pubkey,status,capacity,created_at) VALUES(?,?,?,?,?,?,?,?)",
-           [nid, country, host, int(port), pubkey, "live", int(capacity), int(time.time())])
-    return {"id": nid, "country": country, "endpoint": f"{host}:{port}"}
+    return vpn_nodes.register(country, host, port, pubkey, capacity, agent_port)
 
 def create_peer(aid, plan, country, device="device", ttl_days=30):
     meta = next((c for c in COUNTRIES if c["code"] == country), None)

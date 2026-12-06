@@ -832,7 +832,7 @@ async def aws_disconnect(a=Depends(auth.console_account)):
     return await asyncio.to_thread(awsconnect.disconnect, a["aid"])
 
 # ───────────────────────── Stew VPN (WireGuard control plane)
-from . import vpn as vpnmod
+from . import vpn as vpnmod, vpn_nodes
 from .providers import is_owner as _is_owner
 from fastapi.responses import PlainTextResponse as _Plain, Response as _Resp
 
@@ -889,6 +889,17 @@ async def vpn_peer_qr(pid: str, a=Depends(auth.require("network"))):
     except LookupError as e:
         raise HTTPException(404, str(e))
     return _Resp(svg, media_type="image/svg+xml")
+
+@app.get("/v1/vpn/nodes")
+def vpn_node_list(refresh: bool = False, a=Depends(auth.console_account)):
+    return vpn_nodes.nodes(refresh=refresh)
+
+@app.post("/v1/vpn/nodes/{nid}/check")
+def vpn_node_check(nid: str, a=Depends(auth.console_account)):
+    try:
+        return vpn_nodes.check_one(nid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
 
 @app.post("/v1/vpn/nodes")
 async def vpn_register_node(b: VpnNodeIn, a=Depends(auth.console_account)):
