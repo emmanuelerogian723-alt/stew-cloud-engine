@@ -995,3 +995,49 @@ async def compute_packages(a=Depends(auth.require("compute"))):
         except Exception:
             pass
     return {"preinstalled": out, "pip": "pip install is blocked on this node; use the preinstalled set or run code that needs nothing extra"}
+
+# ───────────────────────── network engineering suite
+from . import neteng
+
+@app.get("/v1/network/email-auth")
+async def net_email_auth(domain: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(neteng.email_auth, domain)
+
+@app.get("/v1/network/rdap")
+async def net_rdap(query: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    try: return await asyncio.to_thread(neteng.rdap, query)
+    except ValueError as e: raise HTTPException(400, str(e))
+
+@app.get("/v1/network/subnet")
+async def net_subnet(cidr: str, a=Depends(auth.require("network"))):
+    try: return await asyncio.to_thread(neteng.subnet, cidr)
+    except ValueError as e: raise HTTPException(400, f"Not a valid CIDR: {e}")
+
+@app.get("/v1/network/smtp")
+async def net_smtp(host: str, port: int = 25, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(neteng.smtp_banner, host, port)
+
+@app.get("/v1/network/ttfb")
+async def net_ttfb(url: str, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    try: return await asyncio.to_thread(neteng.ttfb, url)
+    except Exception as e: raise HTTPException(400, f"Could not measure: {str(e)[:120]}")
+
+class BulkDnsIn(BaseModel):
+    names: list[str]
+
+@app.post("/v1/network/bulk-dns")
+async def net_bulk(b: BulkDnsIn, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(neteng.bulk_dns, b.names)
+
+@app.get("/v1/vpn/usage")
+async def vpn_usage(a=Depends(auth.require("network"))):
+    return await asyncio.to_thread(vpnmod.usage, a["aid"], a["plan"])
+
+@app.get("/v1/vpn/how-to")
+async def vpn_howto():
+    return {"how_to": vpnmod.HOW_TO, "countries": [{"code": c["code"], "name": c["name"], "city": c["city"]} for c in vpnmod.COUNTRIES]}

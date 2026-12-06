@@ -15,9 +15,19 @@ COUNTRIES = [
     {"code": "us", "name": "United States", "city": "Virginia", "lat": 38.9, "lon": -77.4, "min_plan": "builder"},
     {"code": "ae", "name": "UAE", "city": "Dubai", "lat": 25.2, "lon": 55.27, "min_plan": "startup"},
     {"code": "sg", "name": "Singapore", "city": "Singapore", "lat": 1.35, "lon": 103.82, "min_plan": "startup"},
+    {"code": "gh", "name": "Ghana", "city": "Accra", "lat": 5.6, "lon": -0.19, "min_plan": "free"},
+    {"code": "eg", "name": "Egypt", "city": "Cairo", "lat": 30.04, "lon": 31.24, "min_plan": "free"},
+    {"code": "ma", "name": "Morocco", "city": "Casablanca", "lat": 33.57, "lon": -7.59, "min_plan": "free"},
+    {"code": "fr", "name": "France", "city": "Paris", "lat": 48.86, "lon": 2.35, "min_plan": "builder"},
+    {"code": "nl", "name": "Netherlands", "city": "Amsterdam", "lat": 52.37, "lon": 4.9, "min_plan": "builder"},
+    {"code": "ca", "name": "Canada", "city": "Toronto", "lat": 43.65, "lon": -79.38, "min_plan": "builder"},
+    {"code": "br", "name": "Brazil", "city": "Sao Paulo", "lat": -23.55, "lon": -46.63, "min_plan": "startup"},
+    {"code": "in", "name": "India", "city": "Mumbai", "lat": 19.08, "lon": 72.88, "min_plan": "startup"},
+    {"code": "tr", "name": "Turkey", "city": "Istanbul", "lat": 41.01, "lon": 28.98, "min_plan": "startup"},
+    {"code": "au", "name": "Australia", "city": "Sydney", "lat": -33.87, "lon": 151.21, "min_plan": "scale"},
 ]
 DEVICES = {"free": 1, "builder": 5, "startup": 20, "scale": 50}
-COUNTRIES_BY_PLAN = {"free": 3, "builder": 6, "startup": 8, "scale": 8}
+COUNTRIES_BY_PLAN = {"free": 4, "builder": 10, "startup": 14, "scale": 18}
 RANK = {"free": 0, "builder": 1, "startup": 2, "scale": 3}
 
 def init():
@@ -116,3 +126,25 @@ def qr_svg(text):
     img = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage)
     buf = io.BytesIO(); img.save(buf)
     return buf.getvalue().decode()
+
+
+HOW_TO = """How to use Stew VPN
+
+1. Create a device: POST /api/v1/vpn/peers with {"country":"ng","device":"phone"}. The console does this on the VPN page.
+2. Fetch its config: GET /api/v1/vpn/peers/{id}/config returns a wg-quick file.
+3. Scan the QR: GET /api/v1/vpn/peers/{id}/qr, or paste the text into the WireGuard app.
+4. Turn the tunnel on in the WireGuard client. Your traffic leaves from that country.
+5. Revoke any time: DELETE /api/v1/vpn/peers/{id}.
+
+Peers are only issued for a country with a live node, so a config always works.
+"""
+
+def usage(aid, plan):
+    rows = db.rows("SELECT country, COUNT(*) n FROM vpn_peers WHERE account_id=? AND revoked=0 GROUP BY country", [aid])
+    live = db.rows("SELECT country FROM vpn_nodes WHERE status='live'")
+    return {"devices_used": sum(r["n"] for r in rows), "devices_allowed": DEVICES.get(plan, 1),
+            "by_country": {r["country"]: r["n"] for r in rows},
+            "countries_live": [r["country"] for r in live],
+            "countries_total": len(COUNTRIES),
+            "countries_allowed": COUNTRIES_BY_PLAN.get(plan, 4),
+            "plan": plan, "how_to": HOW_TO}
