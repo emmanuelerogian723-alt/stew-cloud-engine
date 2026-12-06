@@ -428,6 +428,10 @@ from .providers import router as providers_router
 app.include_router(providers_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
+
+@app.on_event('startup')
+async def _start_ops():
+    asyncio.create_task(ops.loop())
 from .gateway import router as gateway_router
 app.include_router(gateway_router)
 app.include_router(mcp_router)
@@ -1041,3 +1045,109 @@ async def vpn_usage(a=Depends(auth.require("network"))):
 @app.get("/v1/vpn/how-to")
 async def vpn_howto():
     return {"how_to": vpnmod.HOW_TO, "countries": [{"code": c["code"], "name": c["name"], "city": c["city"]} for c in vpnmod.COUNTRIES]}
+
+# ───────────────────────── Stew Guard
+from . import guard as guardmod, ops
+
+class GuardCodeIn(BaseModel):
+    code: str
+    name: str = "snippet"
+
+class GuardPkgIn(BaseModel):
+    package: str
+    version: str = ""
+
+class GuardUrlIn(BaseModel):
+    url: str
+
+class GuardEventIn(BaseModel):
+    kind: str
+    severity: str = "medium"
+    ip: str = ""
+    path: str = ""
+    detail: str = ""
+
+class CaptchaIn(BaseModel):
+    site_key: str
+    origin: str = ""
+
+class CaptchaVerifyIn(BaseModel):
+    site_key: str
+    token: str
+    answer: str
+
+@app.post("/v1/guard/scan/code")
+async def guard_code(b: GuardCodeIn, a=Depends(auth.require("ai"))):
+    auth.meter(a["aid"], "ai")
+    return await asyncio.to_thread(guardmod.scan_code, a["aid"], b.code, b.name)
+
+@app.post("/v1/guard/scan/package")
+async def guard_pkg(b: GuardPkgIn, a=Depends(auth.require("ai"))):
+    auth.meter(a["aid"], "ai")
+    return await asyncio.to_thread(guardmod.scan_package, a["aid"], b.package, b.version)
+
+@app.post("/v1/guard/scan/url")
+async def guard_url(b: GuardUrlIn, a=Depends(auth.require("network"))):
+    auth.meter(a["aid"], "network")
+    return await asyncio.to_thread(guardmod.scan_url, a["aid"], b.url)
+
+@app.post("/v1/guard/events")
+async def guard_event(b: GuardEventIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(guardmod.record_event, a["aid"], b.kind, b.severity, b.ip, b.path, b.detail)
+
+@app.get("/v1/guard/summary")
+async def guard_summary(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(guardmod.summary, a["aid"])
+
+@app.get("/v1/guard/site-key")
+async def guard_site_key(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(guardmod.site_key, a["aid"])
+
+@app.post("/v1/guard/captcha/issue")
+async def captcha_issue(b: CaptchaIn):
+    try: return await asyncio.to_thread(guardmod.captcha_issue, b.site_key, b.origin)
+    except ValueError as e: raise HTTPException(400, str(e))
+
+@app.post("/v1/guard/captcha/verify")
+async def captcha_verify(b: CaptchaVerifyIn):
+    try: return await asyncio.to_thread(guardmod.captcha_verify, b.site_key, b.token, b.answer)
+    except ValueError as e: raise HTTPException(400, str(e))
+
+# ───────────────────────── monitors, logs, backups
+class MonIn(BaseModel):
+    name: str
+    url: str
+    interval: int = 300
+
+class LogIn(BaseModel):
+    level: str = "info"
+    message: str
+    meta: dict | None = None
+
+@app.post("/v1/monitors")
+async def mon_add(b: MonIn, a=Depends(auth.require("network"))):
+    return await asyncio.to_thread(ops.add_monitor, a["aid"], b.name, b.url, b.interval)
+
+@app.get("/v1/monitors")
+async def mon_list(a=Depends(auth.require("network"))):
+    return {"monitors": await asyncio.to_thread(ops.monitors, a["aid"])}
+
+@app.post("/v1/monitors/check")
+async def mon_check(a=Depends(auth.require("network"))):
+    return await ops.check_all(a["aid"])
+
+@app.post("/v1/logs")
+async def log_push(b: LogIn, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(ops.log, a["aid"], b.level, b.message, b.meta)
+
+@app.get("/v1/logs")
+async def log_list(level: str = "", q: str = "", limit: int = 100, a=Depends(auth.any_key)):
+    return {"logs": await asyncio.to_thread(ops.logs, a["aid"], level, q, limit)}
+
+@app.post("/v1/database/backups")
+async def backup_now(a=Depends(auth.require("database"))):
+    return await asyncio.to_thread(ops.backup, a["aid"])
+
+@app.get("/v1/database/backups")
+async def backup_list(a=Depends(auth.require("database"))):
+    return {"backups": await asyncio.to_thread(ops.backups, a["aid"])}
