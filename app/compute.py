@@ -9,12 +9,13 @@ def _limits(language: str = "python"):
     # V8 reserves a huge virtual range at startup, so RLIMIT_AS kills it instantly.
     # JavaScript is capped by --max-old-space-size instead, python by RLIMIT_AS.
     if language == "javascript":
-        procs = 256
+        procs = None  # node spawns its own threads; capping them aborts the process
     else:
         procs = 32
         resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_NPROC, (procs, procs))
+    if procs:
+        resource.setrlimit(resource.RLIMIT_NPROC, (procs, procs))
 
 async def run(language: str, code: str, stdin: str = "", timeout: int = 8, network: bool = True) -> dict:
     language = language.lower()
