@@ -394,6 +394,8 @@ def detect(signals: dict, meta: dict | None = None) -> dict:
         fail("no pointer and no keyboard evidence at all")
     if dur and dur < 500:
         score += 30; why.append("session shorter than a human interaction")
+    turns = 0
+    rich_path = False
     if len(pts) >= 6:
         xs = [float(p[0]) for p in pts]
         ys = [float(p[1]) for p in pts]
@@ -411,21 +413,25 @@ def detect(signals: dict, meta: dict | None = None) -> dict:
                 score += 25; why.append("pointer timing is perfectly uniform, which hands are not")
             if any(b < a for a, b in zip(gaps, gaps[1:])):
                 score += 15; why.append("pointer timestamps go backwards")
-        # direction changes: a real path curves, a scripted one is usually a straight line
-        turns = 0
         for i in range(2, len(xs)):
             v1 = (xs[i - 1] - xs[i - 2], ys[i - 1] - ys[i - 2])
             v2 = (xs[i] - xs[i - 1], ys[i] - ys[i - 1])
             if (v1[0] * v2[1] - v1[1] * v2[0]) != 0:
                 turns += 1
-        if jitter >= 6 and turns >= 2 and span >= 20:
+        rich_path = jitter >= 6 and turns >= 2 and span >= 20
+        if rich_path:
             score -= 30; why.append("pointer path curves like a hand")
         elif jitter >= 4 and turns == 0 and span > 60:
             score += 30; why.append("pointer path is a perfect straight line")
     elif pts:
-        score += 20; why.append("too few pointer samples to look like a hand")
+        # a phone tap produces almost no movement, so only desktop pays this penalty
+        if not s.get("touch"):
+            score += 25; why.append("too few pointer samples to look like a hand")
     if keys:
         score -= 10; why.append("keyboard interaction present")
+    # solving this challenge means typing an answer; no typing and no hand-like path is not a person
+    if not keys and not rich_path:
+        fail("no typing and no hand-like pointer path")
     if dwell >= 1200:
         score -= 10
     elif dwell and dwell < 600:
@@ -433,7 +439,7 @@ def detect(signals: dict, meta: dict | None = None) -> dict:
     if s.get("visible") is False:
         score += 10; why.append("page was hidden while being solved")
     if meta.get("ip") and _datacenter(meta["ip"]):
-        score += 25; why.append("request came from a hosting network, not a consumer line")
+        score += 20; why.append("request came from a hosting network, not a consumer line")
     score = max(0, min(100, score))
     if fails:
         return {"score": 100, "verdict": "bot", "kind": kind or "script",
