@@ -11,7 +11,9 @@ def init():
     ):
         try: db.run(sql)
         except Exception: pass
-init()
+for _sql in ("ALTER TABLE monitors ADD COLUMN alert_webhook TEXT",):
+    try: db.run(_sql)
+    except Exception: pass
 
 def set_webhook(aid, mid, hook):
     db.run("UPDATE monitors SET alert_webhook=? WHERE id=? AND account_id=?", [hook, mid, aid])
