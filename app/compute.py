@@ -1,7 +1,7 @@
 """Stew Compute: run short code snippets in an isolated subprocess with hard CPU, memory and time limits."""
 import asyncio, os, resource, shutil, sys, tempfile, textwrap
 
-LANGS = {"python": [sys.executable, "-I", "-S"], "javascript": ["node", "--max-old-space-size=384"], "bash": ["bash", "--noprofile", "--norc"]}
+LANGS = {"python": [sys.executable, "-I", "-S"], "javascript": ["node", "--max-old-space-size=192", "--v8-pool-size=0"], "bash": ["bash", "--noprofile", "--norc"]}
 EXT = {"python": ".py", "javascript": ".js", "bash": ".sh"}
 
 def _limits(language: str = "python"):
@@ -24,7 +24,8 @@ async def run(language: str, code: str, stdin: str = "", timeout: int = 8, netwo
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "main" + EXT[language])
         open(path, "w").write(code)
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": d, "TMPDIR": d, "LANG": "C.UTF-8"}
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": d, "TMPDIR": d, "LANG": "C.UTF-8",
+               "UV_THREADPOOL_SIZE": "1", "NODE_OPTIONS": "--max-old-space-size=192"}
         cmd = list(LANGS[language])
         blocked = False
         if not network:
