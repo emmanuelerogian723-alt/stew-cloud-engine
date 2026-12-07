@@ -27,7 +27,7 @@ CONF = f"/etc/wireguard/{IFACE}.conf"
 TOKEN_FILE = os.environ.get("STEW_NODE_TOKEN_FILE", "/etc/stew-node/token")
 PORT = int(os.environ.get("STEW_AGENT_PORT", "9100"))
 STARTED = int(time.time())
-VERSION = "stew-node/1.2"
+VERSION = "stew-node/1.3"
 
 
 def _token() -> str:
@@ -85,6 +85,22 @@ def listen_port() -> int:
     except Exception:
         pass
     return 51820
+
+
+def diag() -> dict:
+    """What a human would check first when a tunnel handshakes but carries nothing."""
+    def sh(cmd):
+        out = _run(["bash", "-c", cmd], timeout=8)
+        return (out.stdout + out.stderr).strip()[:600]
+    return {
+        "ip_forward": sh("cat /proc/sys/net/ipv4/ip_forward"),
+        "default_route": sh("ip -4 route show default"),
+        "wg_addr": sh("ip -4 addr show %s | grep inet" % IFACE),
+        "nat_rules": sh("iptables -t nat -S POSTROUTING"),
+        "forward_rules": sh("iptables -S FORWARD"),
+        "forward_policy": sh("iptables -S FORWARD | head -1"),
+        "wg": sh("wg show %s | head -20" % IFACE),
+    }
 
 
 def wg_up() -> bool:
@@ -192,6 +208,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self._send(200, {"wg": wg_up(), "peers": len(peers()), "uptime_s": int(time.time()) - STARTED,
                              "version": VERSION, "iface": IFACE})
+            return
+        if path == "/diag":
+            if not self._authed():
+                return
+            self._send(200, diag())
             return
         if path == "/info":
             # lets the control plane register a node from its address alone
