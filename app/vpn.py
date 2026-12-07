@@ -54,10 +54,12 @@ RANK = {"free": 0, "builder": 1, "startup": 2, "scale": 3}
 def init():
     for sql in (
         "CREATE TABLE IF NOT EXISTS vpn_nodes(id TEXT PRIMARY KEY, country TEXT, host TEXT, port INTEGER, pubkey TEXT, status TEXT, capacity INTEGER, created_at INTEGER)",
-        "CREATE TABLE IF NOT EXISTS vpn_peers(id TEXT PRIMARY KEY, account_id TEXT, country TEXT, device TEXT, priv_enc TEXT, pubkey TEXT, psk TEXT, address TEXT, created_at INTEGER, expires_at INTEGER, revoked INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS vpn_peers(id TEXT PRIMARY KEY, account_id TEXT, country TEXT, device TEXT, priv_enc TEXT, pubkey TEXT, psk TEXT, address TEXT, created_at INTEGER, expires_at INTEGER, revoked INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, node_id TEXT)",
     ):
         try: db.run(sql)
         except Exception: pass
+    try: db.run("ALTER TABLE vpn_peers ADD COLUMN node_id TEXT")
+    except Exception: pass
 init()
 
 def _fernet():
@@ -81,6 +83,13 @@ def psk():
 
 def _node(country):
     return vpn_nodes.live_node(country)
+
+
+def _node_by_id(node_id):
+    """The exact node a peer was issued on, so scaling a country stays correct."""
+    if not node_id:
+        return None
+    return vpn_nodes.live_node_by_id(node_id)
 
 def regions(plan="free"):
     out = []
@@ -122,8 +131,8 @@ def create_peer(aid, plan, country, device="device", ttl_days=30):
     except vpn_agent.NodeError as e:
         raise LookupError(f"The node in {meta['name']} did not accept the peer ({e}). "
                           f"Nothing was created, so you were not charged.")
-    db.run("INSERT INTO vpn_peers(id,account_id,country,device,priv_enc,pubkey,psk,address,created_at,expires_at,revoked) VALUES(?,?,?,?,?,?,?,?,?,?,0)",
-           [pid, aid, country, device, _enc(priv), pub, pskval, addr, now, now + ttl_days * 86400])
+    db.run("INSERT INTO vpn_peers(id,account_id,country,device,priv_enc,pubkey,psk,address,created_at,expires_at,revoked,node_id) VALUES(?,?,?,?,?,?,?,?,?,?,0,?)",
+           [pid, aid, country, device, _enc(priv), pub, pskval, addr, now, now + ttl_days * 86400, live["id"]])
     return {"id": pid, "country": country, "device": device, "address": addr,
             "endpoint": f"{live['host']}:{live['port']}", "expires_at": now + ttl_days * 86400}
 
@@ -135,7 +144,7 @@ def revoke(aid, pid):
     if not p:
         raise LookupError("No such peer")
     removed = False
-    node = _node(p["country"])
+    node = _node_by_id(p.get("node_id")) or _node(p["country"])
     if node and p.get("pubkey"):
         try:
             vpn_agent.remove_peer(node, p["pubkey"])
@@ -148,7 +157,7 @@ def revoke(aid, pid):
 def config_text(aid, pid):
     p = db.one("SELECT * FROM vpn_peers WHERE id=? AND account_id=? AND revoked=0", [pid, aid])
     if not p: raise LookupError("No such peer")
-    node = _node(p["country"])
+    node = _node_by_id(p.get("node_id")) or _node(p["country"])
     if not node: raise LookupError("That node is offline right now")
     meta = next(c for c in COUNTRIES if c["code"] == p["country"])
     return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\nDNS = 10.66.0.1\n\n"

@@ -111,6 +111,16 @@ def register(country: str, host: str, port: int, pubkey: str, capacity: int = 20
     return {"id": nid, "country": country, "endpoint": f"{host}:{port}", "status": status, "probe": p}
 
 
+def live_node_by_id(node_id: str) -> dict | None:
+    """A specific node, usable only if it still answers. Peers are pinned to one."""
+    if not node_id:
+        return None
+    row = db.one("SELECT id,country,host,port,pubkey,agent_port FROM vpn_nodes WHERE id=?", [node_id])
+    if not row:
+        return None
+    return row if probe(row)["ok"] else None
+
+
 def live_node(country: str) -> dict | None:
     """A node is usable only if its agent answered within the cache window."""
     row = db.one("SELECT id,country,host,port,pubkey,agent_port FROM vpn_nodes "
