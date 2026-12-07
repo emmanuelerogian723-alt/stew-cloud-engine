@@ -5,30 +5,50 @@ points at nothing is a lie. Register nodes with POST /v1/vpn/nodes (owner only).
 """
 import base64, hashlib, json, secrets, time
 from . import config, db, plans
-from . import vpn_nodes
+from . import vpn_agent, vpn_nodes
 
 COUNTRIES = [
-    {"code": "ng", "name": "Nigeria", "city": "Lagos", "lat": 6.52, "lon": 3.37, "min_plan": "free"},
-    {"code": "za", "name": "South Africa", "city": "Johannesburg", "lat": -26.2, "lon": 28.04, "min_plan": "free"},
-    {"code": "ke", "name": "Kenya", "city": "Nairobi", "lat": -1.29, "lon": 36.82, "min_plan": "free"},
-    {"code": "de", "name": "Germany", "city": "Frankfurt", "lat": 50.11, "lon": 8.68, "min_plan": "builder"},
-    {"code": "gb", "name": "United Kingdom", "city": "London", "lat": 51.5, "lon": -0.12, "min_plan": "builder"},
-    {"code": "us", "name": "United States", "city": "Virginia", "lat": 38.9, "lon": -77.4, "min_plan": "builder"},
-    {"code": "ae", "name": "UAE", "city": "Dubai", "lat": 25.2, "lon": 55.27, "min_plan": "startup"},
-    {"code": "sg", "name": "Singapore", "city": "Singapore", "lat": 1.35, "lon": 103.82, "min_plan": "startup"},
-    {"code": "gh", "name": "Ghana", "city": "Accra", "lat": 5.6, "lon": -0.19, "min_plan": "free"},
-    {"code": "eg", "name": "Egypt", "city": "Cairo", "lat": 30.04, "lon": 31.24, "min_plan": "free"},
-    {"code": "ma", "name": "Morocco", "city": "Casablanca", "lat": 33.57, "lon": -7.59, "min_plan": "free"},
-    {"code": "fr", "name": "France", "city": "Paris", "lat": 48.86, "lon": 2.35, "min_plan": "builder"},
-    {"code": "nl", "name": "Netherlands", "city": "Amsterdam", "lat": 52.37, "lon": 4.9, "min_plan": "builder"},
-    {"code": "ca", "name": "Canada", "city": "Toronto", "lat": 43.65, "lon": -79.38, "min_plan": "builder"},
-    {"code": "br", "name": "Brazil", "city": "Sao Paulo", "lat": -23.55, "lon": -46.63, "min_plan": "startup"},
-    {"code": "in", "name": "India", "city": "Mumbai", "lat": 19.08, "lon": 72.88, "min_plan": "startup"},
-    {"code": "tr", "name": "Turkey", "city": "Istanbul", "lat": 41.01, "lon": 28.98, "min_plan": "startup"},
-    {"code": "au", "name": "Australia", "city": "Sydney", "lat": -33.87, "lon": 151.21, "min_plan": "scale"},
+    # Africa first: these are the home markets. No AWS region exists for most of
+    # them yet, so they stay honestly "planned" until a node is placed there.
+    {"code": "ng", "name": "Nigeria", "city": "Lagos", "lat": 6.52, "lon": 3.37, "min_plan": "free", "aws_region": None},
+    {"code": "za", "name": "South Africa", "city": "Johannesburg", "lat": -26.2, "lon": 28.04, "min_plan": "free", "aws_region": "af-south-1"},
+    {"code": "ke", "name": "Kenya", "city": "Nairobi", "lat": -1.29, "lon": 36.82, "min_plan": "free", "aws_region": None},
+    {"code": "gh", "name": "Ghana", "city": "Accra", "lat": 5.6, "lon": -0.19, "min_plan": "free", "aws_region": None},
+    {"code": "eg", "name": "Egypt", "city": "Cairo", "lat": 30.04, "lon": 31.24, "min_plan": "free", "aws_region": None},
+    {"code": "ma", "name": "Morocco", "city": "Casablanca", "lat": 33.57, "lon": -7.59, "min_plan": "free", "aws_region": None},
+    # Europe
+    {"code": "se", "name": "Sweden", "city": "Stockholm", "lat": 59.33, "lon": 18.07, "min_plan": "free", "aws_region": "eu-north-1"},
+    {"code": "de", "name": "Germany", "city": "Frankfurt", "lat": 50.11, "lon": 8.68, "min_plan": "free", "aws_region": "eu-central-1"},
+    {"code": "gb", "name": "United Kingdom", "city": "London", "lat": 51.5, "lon": -0.12, "min_plan": "free", "aws_region": "eu-west-2"},
+    {"code": "fr", "name": "France", "city": "Paris", "lat": 48.86, "lon": 2.35, "min_plan": "builder", "aws_region": "eu-west-3"},
+    {"code": "nl", "name": "Netherlands", "city": "Amsterdam", "lat": 52.37, "lon": 4.9, "min_plan": "builder", "aws_region": None},
+    {"code": "ie", "name": "Ireland", "city": "Dublin", "lat": 53.35, "lon": -6.26, "min_plan": "builder", "aws_region": "eu-west-1"},
+    {"code": "ch", "name": "Switzerland", "city": "Zurich", "lat": 47.37, "lon": 8.54, "min_plan": "builder", "aws_region": "eu-central-2"},
+    {"code": "es", "name": "Spain", "city": "Madrid", "lat": 40.42, "lon": -3.7, "min_plan": "builder", "aws_region": "eu-south-2"},
+    {"code": "it", "name": "Italy", "city": "Milan", "lat": 45.46, "lon": 9.19, "min_plan": "builder", "aws_region": "eu-south-1"},
+    {"code": "pl", "name": "Poland", "city": "Warsaw", "lat": 52.23, "lon": 21.01, "min_plan": "builder", "aws_region": "eu-central-1"},
+    {"code": "fi", "name": "Finland", "city": "Helsinki", "lat": 60.17, "lon": 24.94, "min_plan": "builder", "aws_region": "eu-north-1"},
+    {"code": "no", "name": "Norway", "city": "Oslo", "lat": 59.91, "lon": 10.75, "min_plan": "builder", "aws_region": "eu-north-1"},
+    {"code": "dk", "name": "Denmark", "city": "Copenhagen", "lat": 55.68, "lon": 12.57, "min_plan": "builder", "aws_region": "eu-north-1"},
+    # Americas
+    {"code": "us", "name": "United States", "city": "Virginia", "lat": 38.9, "lon": -77.4, "min_plan": "free", "aws_region": "us-east-1"},
+    {"code": "ca", "name": "Canada", "city": "Toronto", "lat": 43.65, "lon": -79.38, "min_plan": "builder", "aws_region": "ca-central-1"},
+    {"code": "br", "name": "Brazil", "city": "Sao Paulo", "lat": -23.55, "lon": -46.63, "min_plan": "builder", "aws_region": "sa-east-1"},
+    # Asia and the Gulf
+    {"code": "in", "name": "India", "city": "Mumbai", "lat": 19.08, "lon": 72.88, "min_plan": "free", "aws_region": "ap-south-1"},
+    {"code": "sg", "name": "Singapore", "city": "Singapore", "lat": 1.35, "lon": 103.82, "min_plan": "builder", "aws_region": "ap-southeast-1"},
+    {"code": "jp", "name": "Japan", "city": "Tokyo", "lat": 35.68, "lon": 139.69, "min_plan": "builder", "aws_region": "ap-northeast-1"},
+    {"code": "ae", "name": "UAE", "city": "Dubai", "lat": 25.2, "lon": 55.27, "min_plan": "startup", "aws_region": "me-central-1"},
+    {"code": "kr", "name": "South Korea", "city": "Seoul", "lat": 37.57, "lon": 126.98, "min_plan": "startup", "aws_region": "ap-northeast-2"},
+    {"code": "au", "name": "Australia", "city": "Sydney", "lat": -33.87, "lon": 151.21, "min_plan": "startup", "aws_region": "ap-southeast-2"},
+    {"code": "id", "name": "Indonesia", "city": "Jakarta", "lat": -6.21, "lon": 106.85, "min_plan": "startup", "aws_region": "ap-southeast-3"},
+    {"code": "my", "name": "Malaysia", "city": "Kuala Lumpur", "lat": 3.14, "lon": 101.69, "min_plan": "startup", "aws_region": "ap-southeast-5"},
+    {"code": "th", "name": "Thailand", "city": "Bangkok", "lat": 13.76, "lon": 100.5, "min_plan": "startup", "aws_region": "ap-southeast-7"},
+    {"code": "hk", "name": "Hong Kong", "city": "Hong Kong", "lat": 22.32, "lon": 114.17, "min_plan": "startup", "aws_region": "ap-east-1"},
+    {"code": "nz", "name": "New Zealand", "city": "Auckland", "lat": -36.85, "lon": 174.76, "min_plan": "startup", "aws_region": "ap-southeast-6"},
 ]
 DEVICES = {"free": 1, "builder": 5, "startup": 20, "scale": 50}
-COUNTRIES_BY_PLAN = {"free": 4, "builder": 10, "startup": 14, "scale": 18}
+COUNTRIES_BY_PLAN = {"free": 8, "builder": 19, "startup": 27, "scale": len(COUNTRIES)}
 RANK = {"free": 0, "builder": 1, "startup": 2, "scale": 3}
 
 def init():
@@ -88,22 +108,42 @@ def create_peer(aid, plan, country, device="device", ttl_days=30):
     if n >= DEVICES.get(plan, 1):
         raise PermissionError(f"Your {plan} plan allows {DEVICES.get(plan,1)} device(s). Upgrade or revoke one.")
     priv, pub = keypair()
+    pskval = psk()
     used = db.rows("SELECT address FROM vpn_peers WHERE country=?", [country])
     taken = {r["address"] for r in used}
     host = 2
     while f"10.66.{COUNTRIES.index(meta)}.{host}/32" in taken and host < 250: host += 1
     addr = f"10.66.{COUNTRIES.index(meta)}.{host}/32"
     pid = "peer_" + secrets.token_hex(6); now = int(time.time())
+    # Put the peer on the tunnel first. A config is only handed out once the node
+    # that terminates it actually knows the peer, so the file always connects.
+    try:
+        vpn_agent.add_peer(live, pub, pskval, addr)
+    except vpn_agent.NodeError as e:
+        raise LookupError(f"The node in {meta['name']} did not accept the peer ({e}). "
+                          f"Nothing was created, so you were not charged.")
     db.run("INSERT INTO vpn_peers(id,account_id,country,device,priv_enc,pubkey,psk,address,created_at,expires_at,revoked) VALUES(?,?,?,?,?,?,?,?,?,?,0)",
-           [pid, aid, country, device, _enc(priv), pub, psk(), addr, now, now + ttl_days * 86400])
-    return {"id": pid, "country": country, "device": device, "address": addr, "expires_at": now + ttl_days * 86400}
+           [pid, aid, country, device, _enc(priv), pub, pskval, addr, now, now + ttl_days * 86400])
+    return {"id": pid, "country": country, "device": device, "address": addr,
+            "endpoint": f"{live['host']}:{live['port']}", "expires_at": now + ttl_days * 86400}
 
 def peers(aid):
     return db.rows("SELECT id,country,device,address,created_at,expires_at,revoked FROM vpn_peers WHERE account_id=? ORDER BY created_at DESC", [aid])
 
 def revoke(aid, pid):
+    p = db.one("SELECT * FROM vpn_peers WHERE id=? AND account_id=?", [pid, aid])
+    if not p:
+        raise LookupError("No such peer")
+    removed = False
+    node = _node(p["country"])
+    if node and p.get("pubkey"):
+        try:
+            vpn_agent.remove_peer(node, p["pubkey"])
+            removed = True
+        except vpn_agent.NodeError:
+            removed = False
     db.run("UPDATE vpn_peers SET revoked=1 WHERE id=? AND account_id=?", [pid, aid])
-    return {"revoked": pid}
+    return {"revoked": pid, "removed_from_node": removed}
 
 def config_text(aid, pid):
     p = db.one("SELECT * FROM vpn_peers WHERE id=? AND account_id=? AND revoked=0", [pid, aid])

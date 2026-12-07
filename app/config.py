@@ -40,3 +40,6 @@ OWNER_EMAILS = [e.strip().lower() for e in env("OWNER_EMAILS", "emmanuelerogian7
 OPENROUTER_KEY  = env("OPENROUTER_API_KEY_2") or env("OPENROUTER_API_KEY")
 HF_TOKEN        = env("HF_TOKEN")
 GUARD_SECRET    = env("GUARD_SECRET")
+
+# shared secret the VPN nodes use to authenticate peer calls from the control plane
+NODE_TOKEN      = env("STEW_NODE_TOKEN")
