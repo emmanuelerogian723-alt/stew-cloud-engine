@@ -845,7 +845,7 @@ class VpnNodeIn(BaseModel):
     country: str
     host: str
     port: int = 51820
-    public_key: str
+    public_key: str = ""   # optional: the node agent reports its own key
     capacity: int = 200
 
 @app.get("/v1/vpn/regions")

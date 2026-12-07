@@ -27,7 +27,7 @@ CONF = f"/etc/wireguard/{IFACE}.conf"
 TOKEN_FILE = os.environ.get("STEW_NODE_TOKEN_FILE", "/etc/stew-node/token")
 PORT = int(os.environ.get("STEW_AGENT_PORT", "9100"))
 STARTED = int(time.time())
-VERSION = "stew-node/1.1"
+VERSION = "stew-node/1.2"
 
 
 def _token() -> str:
@@ -65,6 +65,26 @@ def peers() -> list:
             "tx": int(f[6] or 0),
         })
     return rows
+
+
+def pubkey() -> str:
+    try:
+        with open("/etc/wireguard/server.pub") as f:
+            return f.read().strip()
+    except Exception:
+        out = _run(["wg", "show", IFACE, "public-key"])
+        return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def listen_port() -> int:
+    try:
+        with open(CONF) as f:
+            for line in f:
+                if line.strip().lower().startswith("listenport"):
+                    return int(line.split("=")[1].strip())
+    except Exception:
+        pass
+    return 51820
 
 
 def wg_up() -> bool:
@@ -172,6 +192,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self._send(200, {"wg": wg_up(), "peers": len(peers()), "uptime_s": int(time.time()) - STARTED,
                              "version": VERSION, "iface": IFACE})
+            return
+        if path == "/info":
+            # lets the control plane register a node from its address alone
+            self._send(200, {"pubkey": pubkey(), "port": listen_port(), "iface": IFACE,
+                             "version": VERSION, "uptime_s": int(time.time()) - STARTED})
             return
         if path == "/peers":
             if not self._authed():

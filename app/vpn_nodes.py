@@ -97,9 +97,29 @@ def check_one(node_id: str) -> dict:
     return p
 
 
+def info(host: str, agent_port: int = AGENT_PORT, timeout: float = 6.0) -> dict:
+    """Ask the node agent for its own public key and listen port."""
+    with httpx.Client(timeout=timeout) as c:
+        r = c.get(f"http://{host}:{int(agent_port)}/info")
+    r.raise_for_status()
+    return r.json()
+
+
 def register(country: str, host: str, port: int, pubkey: str, capacity: int = 200,
              agent_port: int = AGENT_PORT) -> dict:
-    """A node is stored as pending until its agent proves the tunnel is up."""
+    """A node is stored as pending until its agent proves the tunnel is up.
+
+    The public key can be left empty: the agent reports its own key, so a node is
+    registered from its address alone.
+    """
+    if not pubkey:
+        try:
+            got = info(host, agent_port)
+            pubkey = got.get("pubkey") or ""
+            port = int(port or got.get("port") or 51820)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"Could not read the node's public key from its agent ({type(e).__name__}). "
+                             f"Check that TCP {agent_port} is open.") from e
     nid = "node_" + secrets.token_hex(5)
     db.run("INSERT INTO vpn_nodes(id,country,host,port,pubkey,status,capacity,created_at,agent_port) "
            "VALUES(?,?,?,?,?,?,?,?,?)",
