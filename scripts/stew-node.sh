@@ -13,7 +13,11 @@ set -euo pipefail
 
 WG_PORT=51820
 WG_IF=wg0
-WG_NET=10.66.0.1/24
+# Peers are issued 10.66.<country-index>.<host>/32, so the node must own and
+# NAT the whole /16. A /24 here masquerades only 10.66.0.x and silently drops
+# every peer in another country index: the tunnel handshakes but carries nothing.
+WG_NET=10.66.0.1/16
+WG_SRC=10.66.0.0/16
 AGENT_PORT=9100
 PUBLIC_IP=""
 NODE_TOKEN="${STEW_NODE_TOKEN:-}"
@@ -35,6 +39,7 @@ echo "==> installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq wireguard wireguard-tools iptables curl python3 >/dev/null
+# MSS clamp below keeps large HTTPS packets from stalling inside the tunnel MTU
 
 echo "==> building keys"
 mkdir -p /etc/wireguard && chmod 700 /etc/wireguard
@@ -54,8 +59,8 @@ Address = $WG_NET
 ListenPort = $WG_PORT
 PrivateKey = $SERVER_PRIV
 SaveConfig = false
-PostUp   = iptables -A FORWARD -i $WG_IF -j ACCEPT; iptables -A FORWARD -o $WG_IF -j ACCEPT; iptables -t nat -A POSTROUTING -s ${WG_NET%.*}.0/24 -o $IFACE -j MASQUERADE
-PostDown = iptables -D FORWARD -i $WG_IF -j ACCEPT; iptables -D FORWARD -o $WG_IF -j ACCEPT; iptables -t nat -D POSTROUTING -s ${WG_NET%.*}.0/24 -o $IFACE -j MASQUERADE
+PostUp   = iptables -A FORWARD -i $WG_IF -j ACCEPT; iptables -A FORWARD -o $WG_IF -j ACCEPT; iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu; iptables -t nat -A POSTROUTING -s $WG_SRC -o $IFACE -j MASQUERADE
+PostDown = iptables -D FORWARD -i $WG_IF -j ACCEPT; iptables -D FORWARD -o $WG_IF -j ACCEPT; iptables -t mangle -D FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu; iptables -t nat -D POSTROUTING -s $WG_SRC -o $IFACE -j MASQUERADE
 CONF
 chmod 600 /etc/wireguard/$WG_IF.conf
 
