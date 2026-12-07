@@ -120,37 +120,125 @@ def _raw(url: str) -> str:
     return u
 
 
-def fetch(url: str, limit: int = 3) -> list[dict]:
-    """Fetch code from a link. One file for blob URLs, a few files for a repo."""
+UA = "StewGuard/1.0 (+https://stew-cloud.vercel.app)"
+SRC = re.compile(r"\.(py|js|mjs|cjs|ts|tsx|jsx|go|rb|php|java|kt|cs|rs|sh|bash|sql|ya?ml|toml|env|ini|conf|tf)$", re.I)
+SKIP = ("node_modules/", "vendor/", "dist/", "build/", ".git/", "package-lock", "yarn.lock", "min.js")
+
+
+def _gh_headers() -> dict:
+    h = {"User-Agent": UA, "Accept": "application/vnd.github+json"}
+    tok = (getattr(config, "GITHUB_TOKEN", "") or getattr(config, "GITHUB_TOKEN_2", ""))
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
+def _pick(paths: list, limit: int) -> list:
+    good = [p for p in paths if SRC.search(p) and not any(k in p for k in SKIP)]
+    # entrypoints and shallow files first, so a review sees the code that matters
+    good.sort(key=lambda p: (p.count("/"), 0 if any(p.startswith(d) for d in ("app/", "src/", "lib/", "server/", "api/")) else 1, len(p)))
+    return good[:limit]
+
+
+def _github_files(c, owner, repo, limit, ref="", subpath=""):
+    meta = c.get(f"https://api.github.com/repos/{owner}/{repo}", headers=_gh_headers())
+    if meta.status_code == 404:
+        raise LookupError("That repository is not public or does not exist")
+    if meta.status_code == 403:
+        raise LookupError("GitHub rate limited this request. Add a GitHub token to raise the limit.")
+    ref = ref or (meta.json().get("default_branch") or "main") if meta.status_code == 200 else (ref or "main")
+    tree = c.get(f"https://api.github.com/repos/{owner}/{repo}/git/trees/{ref}?recursive=1", headers=_gh_headers())
+    if tree.status_code == 403:
+        raise LookupError("GitHub rate limited this request. Add a GitHub token to raise the limit.")
+    if tree.status_code != 200:
+        raise LookupError(f"Could not read that repository ({tree.status_code})")
+    paths = [t["path"] for t in tree.json().get("tree", []) if t.get("type") == "blob"]
+    if subpath:
+        paths = [p for p in paths if p.startswith(subpath.strip("/") + "/")] or paths
+    picked = _pick(paths, limit)
     files = []
+    for path in picked:
+        raw = c.get(f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}")
+        if raw.status_code == 200:
+            files.append({"path": path, "content": raw.text[:MAX_CHARS]})
+    return files
+
+
+def _gitlab_files(c, proj, limit, ref="", subpath=""):
+    import urllib.parse
+    pid = urllib.parse.quote_plus(proj)
+    if not ref:
+        meta = c.get(f"https://gitlab.com/api/v4/projects/{pid}")
+        ref = (meta.json().get("default_branch") if meta.status_code == 200 else "") or "main"
+    paths = []
+    for page in (1, 2, 3, 4):
+        tree = c.get(f"https://gitlab.com/api/v4/projects/{pid}/repository/tree"
+                     f"?recursive=true&per_page=100&page={page}&ref={ref}")
+        if tree.status_code == 404:
+            raise LookupError("That GitLab project is not public or does not exist")
+        if tree.status_code != 200:
+            raise LookupError(f"Could not read that GitLab project ({tree.status_code})")
+        batch = tree.json()
+        if not isinstance(batch, list) or not batch:
+            break
+        paths += [t["path"] for t in batch if t.get("type") == "blob"]
+        if len(batch) < 100 or len(paths) > 600:
+            break
+    if subpath:
+        paths = [p for p in paths if p.startswith(subpath.strip("/") + "/")] or paths
+    files = []
+    for path in _pick(paths, limit):
+        raw = c.get(f"https://gitlab.com/{proj}/-/raw/{ref}/{path}")
+        if raw.status_code == 200:
+            files.append({"path": path, "content": raw.text[:MAX_CHARS]})
+    return files
+
+
+def fetch(url: str, limit: int = 3) -> list[dict]:
+    """Fetch code from a link: a single file, or the source files of a repo."""
     u = url.strip()
-    with httpx.Client(timeout=45, follow_redirects=True) as c:
-        m = re.match(r"https?://github\.com/([^/]+)/([^/]+)/?$", u)
+    files = []
+    with httpx.Client(timeout=45, follow_redirects=True, headers={"User-Agent": UA}) as c:
+        m = re.match(r"https?://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)", u)
         if m:
-            api = f"https://api.github.com/repos/{m.group(1)}/{m.group(2)}/contents"
-            r = c.get(api, headers={"Accept": "application/vnd.github+json"})
-            if r.status_code == 200:
-                for item in r.json():
-                    if len(files) >= limit:
-                        break
-                    if item.get("type") != "file":
-                        continue
-                    if not re.search(r"\.(py|js|ts|tsx|jsx|go|rb|php|java|cs|rs|sh|sql|env|ya?ml|json)$",
-                                     item.get("name", ""), re.I):
-                        continue
-                    raw = c.get(item["download_url"])
-                    if raw.status_code == 200:
-                        files.append({"path": item["path"], "content": raw.text[:MAX_CHARS]})
-            elif r.status_code == 404:
-                raise LookupError("Repository not found or private")
-            else:
-                raise RuntimeError(f"Host refused the request ({r.status_code})")
+            raw = c.get(f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}/{m.group(4)}")
+            if raw.status_code != 200:
+                raise LookupError(f"Could not fetch that file ({raw.status_code})")
+            return [{"path": m.group(4), "content": raw.text[:MAX_CHARS]}]
+
+        m = re.match(r"https?://github\.com/([^/]+)/([^/]+)/tree/([^/]+)(/.*)?$", u)
+        if m:
+            files = _github_files(c, m.group(1), m.group(2), limit, m.group(3), (m.group(4) or "").strip("/"))
         else:
+            m = re.match(r"https?://github\.com/([^/]+)/([^/]+)/?$", u)
+            if m:
+                files = _github_files(c, m.group(1), m.group(2), limit)
+
+        if not files:
+            m = re.match(r"https?://gitlab\.com/(.+?)/-/blob/([^/]+)/(.+)", u)
+            if m:
+                raw = c.get(f"https://gitlab.com/{m.group(1)}/-/raw/{m.group(2)}/{m.group(3)}")
+                if raw.status_code != 200:
+                    raise LookupError(f"Could not fetch that file ({raw.status_code})")
+                return [{"path": m.group(3), "content": raw.text[:MAX_CHARS]}]
+
+            m = re.match(r"https?://gitlab\.com/(.+?)/-/tree/([^/]+)(/.*)?$", u)
+            if m:
+                files = _gitlab_files(c, m.group(1), limit, m.group(2), (m.group(3) or "").strip("/"))
+            else:
+                m = re.match(r"https?://gitlab\.com/([^/]+/[^/]+)/?$", u)
+                if m:
+                    files = _gitlab_files(c, m.group(1), limit)
+
+        if not files and not re.match(r"https?://(www\.)?(github|gitlab)\.com/", u):
             raw = c.get(_raw(u))
             if raw.status_code != 200:
                 raise LookupError(f"Could not fetch that link ({raw.status_code})")
             path = u.rstrip("/").split("/")[-1] or "link"
-            files.append({"path": path, "content": raw.text[:MAX_CHARS]})
+            files = [{"path": path, "content": raw.text[:MAX_CHARS]}]
+
     if not files:
         raise LookupError("No readable source files at that link")
     return files
+
+
