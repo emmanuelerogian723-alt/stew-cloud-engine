@@ -166,7 +166,7 @@ def config_text(aid, pid):
     # still travels through the tunnel because AllowedIPs covers 0.0.0.0/0.
     return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\n\n"
             f"[Peer]\nPublicKey = {node['pubkey']}\nPresharedKey = {p['psk']}\n"
-            f"Endpoint = {node['host']}:{node['port']}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+            f"Endpoint = {node['host']}:{node['port']}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"
             f"# Stew VPN · {meta['city']}, {meta['name']}\n")
 
 def qr_svg(text):
