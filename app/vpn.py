@@ -160,7 +160,11 @@ def config_text(aid, pid):
     node = _node_by_id(p.get("node_id")) or _node(p["country"])
     if not node: raise LookupError("That node is offline right now")
     meta = next(c for c in COUNTRIES if c["code"] == p["country"])
-    return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\nDNS = 10.66.0.1\n\n"
+    # No DNS line on purpose. Pointing clients at 10.66.0.1 only works when the
+    # node runs a resolver on the tunnel address, and wg-quick refuses to start at
+    # all on hosts without resolvconf. Clients keep their own resolver, which
+    # still travels through the tunnel because AllowedIPs covers 0.0.0.0/0.
+    return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\n\n"
             f"[Peer]\nPublicKey = {node['pubkey']}\nPresharedKey = {p['psk']}\n"
             f"Endpoint = {node['host']}:{node['port']}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
             f"# Stew VPN · {meta['city']}, {meta['name']}\n")
