@@ -1,0 +1,13 @@
+# Slim worker for small hosts: PaddlePaddle needs about 1 GB of RAM, so a 512 MB
+# container runs RapidOCR instead. RapidOCR executes the same PP-OCR detection and
+# recognition models (PaddleOCR's), exported to ONNX, so boxes and confidence are real.
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.9
+numpy<2
+opencv-python-headless==4.10.0.84
+Pillow==10.4.0
+rapidocr-onnxruntime==1.3.24
+pytesseract==0.3.13
+pyzbar==0.1.9
+PyMuPDF==1.24.10

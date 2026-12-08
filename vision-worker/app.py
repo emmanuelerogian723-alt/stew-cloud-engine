@@ -411,3 +411,8 @@ async def annotate(file: UploadFile | None = File(None), image_b64: str = Form("
     ok, buf = cv2.imencode(".png", canvas)
     return Response(content=buf.tobytes(), media_type="image/png",
                     headers={"X-Lines": str(len(lines))})
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "9200")))
