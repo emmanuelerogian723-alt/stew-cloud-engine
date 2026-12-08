@@ -240,8 +240,9 @@ def _auth(token: str):
 
 
 @app.get("/health")
-def health(token: str = Header("", alias="X-Vision-Token")):
-    _auth(token)
+def health():
+    # Public on purpose: platform health checks cannot send a token, and this
+    # endpoint reveals only the version and which engines loaded, never data.
     return {"ok": True, "version": VERSION, "engines": available(),
             "loaded": list(_loaded), "uptime_s": int(time.time()) - STARTED}
 
