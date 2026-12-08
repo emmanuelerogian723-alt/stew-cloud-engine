@@ -160,11 +160,13 @@ def config_text(aid, pid):
     node = _node_by_id(p.get("node_id")) or _node(p["country"])
     if not node: raise LookupError("That node is offline right now")
     meta = next(c for c in COUNTRIES if c["code"] == p["country"])
-    # No DNS line on purpose. Pointing clients at 10.66.0.1 only works when the
-    # node runs a resolver on the tunnel address, and wg-quick refuses to start at
-    # all on hosts without resolvconf. Clients keep their own resolver, which
-    # still travels through the tunnel because AllowedIPs covers 0.0.0.0/0.
-    return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\n\n"
+    # DNS goes to the node only when its resolver actually answers on 10.66.0.1.
+    # A DNS line pointing at a dead resolver breaks every lookup on the device, and
+    # wg-quick refuses to start at all on hosts without resolvconf, so the line is
+    # served only when the node reported the resolver is live. Without it the client
+    # keeps its own resolver, and AllowedIPs 0.0.0.0/0 still carries it through the tunnel.
+    dns = "DNS = 10.66.0.1\n" if node.get("dns") else ""
+    return (f"[Interface]\nPrivateKey = {_dec(p['priv_enc'])}\nAddress = {p['address']}\n{dns}\n"
             f"[Peer]\nPublicKey = {node['pubkey']}\nPresharedKey = {p['psk']}\n"
             f"Endpoint = {node['host']}:{node['port']}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"
             f"# Stew VPN · {meta['city']}, {meta['name']}\n")

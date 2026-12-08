@@ -700,6 +700,10 @@ if __name__ == "__main__":
 from .gitstore import router as vault_router
 app.include_router(vault_router)
 
+# ───────────────────────── vision: OCR and image understanding (inside Stew AI)
+from .vision_routes import router as vision_router
+app.include_router(vision_router)
+
 
 @app.get("/v1/dashboard")
 async def dashboard(a=Depends(auth.require("keys"))):
@@ -749,12 +753,25 @@ class OcrIn(BaseModel):
 
 @app.post("/v1/ocr")
 async def ocr(b: OcrIn, a=Depends(auth.require("ai"))):
+    """Kept for existing callers. Now returns real OCR: engine, lines, boxes, confidence.
+
+    Callers that only read `text` keep working. Anything that wants the structure can
+    read `lines`, `table` and `markdown`, or call /v1/vision/read for the full shape.
+    """
+    from . import vision as visionmod
+    if not b.image_url and not b.image_b64:
+        raise HTTPException(400, "Send image_url or image_b64")
     try:
-        out = await mediamod.ocr(b.image_url, b.image_b64)
-    except ValueError as e:
+        out = (await visionmod.read_url(b.image_url) if b.image_url
+               else await visionmod.read("image", visionmod._b64_to_bytes(b.image_b64)))
+    except Exception as e:
         raise HTTPException(400, str(e))
     auth.meter(a["aid"], "ai")
-    return out
+    return {"text": out.get("text", ""), "engine": out.get("engine"),
+            "degraded": out.get("degraded"), "lines": out.get("lines", []),
+            "table": out.get("table"), "markdown": out.get("markdown"),
+            "mean_confidence": out.get("mean_confidence"),
+            "summary": visionmod.summary(out)}
 
 # ───────────────────────── Setia, the engineer agent
 class SetiaIn(BaseModel):

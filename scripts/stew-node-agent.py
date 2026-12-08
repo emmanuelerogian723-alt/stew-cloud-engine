@@ -217,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/info":
             # lets the control plane register a node from its address alone
             self._send(200, {"pubkey": pubkey(), "port": listen_port(), "iface": IFACE,
+                             "dns": os.path.exists("/etc/stew-node/dns"),
                              "version": VERSION, "uptime_s": int(time.time()) - STARTED})
             return
         if path == "/peers":

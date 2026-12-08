@@ -42,4 +42,7 @@ HF_TOKEN        = env("HF_TOKEN")
 GUARD_SECRET    = env("GUARD_SECRET")
 
 # shared secret the VPN nodes use to authenticate peer calls from the control plane
+VISION_URL    = env("STEW_VISION_URL")
+VISION_TOKEN  = env("STEW_VISION_TOKEN")
+
 NODE_TOKEN      = env("STEW_NODE_TOKEN")

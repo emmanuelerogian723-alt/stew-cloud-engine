@@ -7,7 +7,7 @@ PLANS = {
     "tagline": "Build and learn. No card, no timer.",
     "limits": {"calls_day": 10_000, "storage_mb": 100, "ai_tokens_month": 100_000,
                "db_rows": 10_000, "vectors": 10_000, "jobs_month": 500, "keys": 5,
-               "compute_seconds_day": 1_800, "projects": 1},
+               "compute_seconds_day": 1_800, "projects": 1, "vision_pages_month": 500},
     "features": ["Every product on the platform", "100 MB storage", "100K AI tokens a month",
                  "5 API keys", "Community support"],
   },
@@ -16,7 +16,7 @@ PLANS = {
     "tagline": "For solo developers shipping real apps.",
     "limits": {"calls_day": 100_000, "storage_mb": 1_000, "ai_tokens_month": 2_000_000,
                "db_rows": 500_000, "vectors": 200_000, "jobs_month": 20_000, "keys": 10,
-               "compute_seconds_day": 7_200, "projects": 5},
+               "compute_seconds_day": 7_200, "projects": 5, "vision_pages_month": 5_000},
     "features": ["Everything in Free", "1 GB storage, zero egress", "2M AI tokens a month",
                  "Scoped keys per product", "Email support"],
     "popular": True,
@@ -26,7 +26,7 @@ PLANS = {
     "tagline": "For teams with customers and uptime to protect.",
     "limits": {"calls_day": 250_000, "storage_mb": 5_000, "ai_tokens_month": 20_000_000,
                "db_rows": 5_000_000, "vectors": 500_000, "jobs_month": 250_000, "keys": 50,
-               "compute_seconds_day": 4_500, "projects": 25},
+               "compute_seconds_day": 4_500, "projects": 25, "vision_pages_month": 50_000},
     "features": ["Everything in Builder", "5 GB storage", "20M AI tokens a month",
                  "Usage webhooks", "WhatsApp support"],
   },
@@ -35,7 +35,7 @@ PLANS = {
     "tagline": "High volume, dedicated attention.",
     "limits": {"calls_day": 2_500_000, "storage_mb": 25_000, "ai_tokens_month": 200_000_000,
                "db_rows": 50_000_000, "vectors": 5_000_000, "jobs_month": 2_500_000, "keys": 500,
-               "compute_seconds_day": 30_000, "projects": 100},
+               "compute_seconds_day": 30_000, "projects": 100, "vision_pages_month": 500_000},
     "features": ["Everything in Startup", "25 GB storage", "200M AI tokens a month",
                  "Custom limits", "Dedicated support line and SLA"],
   },
@@ -44,7 +44,7 @@ PLANS = {
 # Pay-as-you-go prices, naira. Billed from the wallet only when a plan allowance is exhausted.
 PAYG = {
   "ai_1k_tokens": 0.45, "storage_gb_month": 150, "db_100k_rows": 90,
-  "vectors_10k": 60, "jobs_1k": 25, "calls_10k": 40, "compute_second": 0.35,
+  "vectors_10k": 60, "jobs_1k": 25, "calls_10k": 40, "compute_second": 0.35, "vision_page": 0.6,
 }
 
 ORDER = ["free", "builder", "startup", "scale"]

@@ -23,7 +23,8 @@ def init():
             pass
     for col, ddl in (("agent_port", "ALTER TABLE vpn_nodes ADD COLUMN agent_port INTEGER DEFAULT 9100"),
                      ("last_ok", "ALTER TABLE vpn_nodes ADD COLUMN last_ok INTEGER DEFAULT 0"),
-                     ("last_check", "ALTER TABLE vpn_nodes ADD COLUMN last_check INTEGER DEFAULT 0")):
+                     ("last_check", "ALTER TABLE vpn_nodes ADD COLUMN last_check INTEGER DEFAULT 0"),
+                     ("dns", "ALTER TABLE vpn_nodes ADD COLUMN dns INTEGER DEFAULT 0")):
         try:
             db.run(ddl)
         except Exception:
@@ -112,18 +113,20 @@ def register(country: str, host: str, port: int, pubkey: str, capacity: int = 20
     The public key can be left empty: the agent reports its own key, so a node is
     registered from its address alone.
     """
+    dns_ok = 0
     if not pubkey:
         try:
             got = info(host, agent_port)
             pubkey = got.get("pubkey") or ""
             port = int(port or got.get("port") or 51820)
+            dns_ok = 1 if got.get("dns") else 0
         except Exception as e:  # noqa: BLE001
             raise ValueError(f"Could not read the node's public key from its agent ({type(e).__name__}). "
                              f"Check that TCP {agent_port} is open.") from e
     nid = "node_" + secrets.token_hex(5)
-    db.run("INSERT INTO vpn_nodes(id,country,host,port,pubkey,status,capacity,created_at,agent_port) "
-           "VALUES(?,?,?,?,?,?,?,?,?)",
-           [nid, country, host, int(port), pubkey, "pending", int(capacity), int(time.time()), int(agent_port)])
+    db.run("INSERT INTO vpn_nodes(id,country,host,port,pubkey,status,capacity,created_at,agent_port,dns) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?)",
+           [nid, country, host, int(port), pubkey, "pending", int(capacity), int(time.time()), int(agent_port), dns_ok])
     p = probe({"id": nid, "country": country, "host": host, "port": port, "agent_port": agent_port})
     status = "live" if p["ok"] else "pending"
     db.run("UPDATE vpn_nodes SET status=? WHERE id=?", [status, nid])
@@ -135,7 +138,7 @@ def live_node_by_id(node_id: str) -> dict | None:
     """A specific node, usable only if it still answers. Peers are pinned to one."""
     if not node_id:
         return None
-    row = db.one("SELECT id,country,host,port,pubkey,agent_port FROM vpn_nodes WHERE id=?", [node_id])
+    row = db.one("SELECT id,country,host,port,pubkey,agent_port,dns FROM vpn_nodes WHERE id=?", [node_id])
     if not row:
         return None
     return row if probe(row)["ok"] else None
