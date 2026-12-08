@@ -1,0 +1,14 @@
+# Stew Vision worker. PaddleOCR is the primary engine; RapidOCR runs the same
+# PP-OCR models on ONNX and is the fallback when PaddlePaddle is unavailable.
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+python-multipart==0.0.9
+numpy<2
+opencv-python-headless==4.10.0.84
+Pillow==10.4.0
+paddlepaddle==2.6.1
+paddleocr==2.7.3
+rapidocr-onnxruntime==1.3.24
+pytesseract==0.3.13
+pyzbar==0.1.9
+PyMuPDF==1.24.10
