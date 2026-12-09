@@ -437,6 +437,9 @@ async def pay_verify(ref: str):
 from .mcp import router as mcp_router
 from .providers import router as providers_router
 app.include_router(providers_router)
+
+from .spie import router as spie_router
+app.include_router(spie_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
 
