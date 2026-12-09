@@ -11,7 +11,7 @@ Unsupported instead of pretending to work.
 import base64, hashlib, ipaddress, json, re, secrets, socket, time
 from urllib.parse import urlsplit
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from . import auth, config, db, plans
 
@@ -550,9 +550,8 @@ class OpIn(BaseModel):
     params: dict = Field(default_factory=dict)
     connection: str | None = None
 
-def _dep(request):
+def _dep(request: Request):
     """Provider management needs a key scoped for infrastructure, never a public key."""
-    from fastapi import Request  # noqa: F401
     row = auth.current(request)
     scopes = (row["scopes"] or "*").split(",")
     if "*" not in scopes and not ({"network", "storage", "database"} & set(scopes)):
