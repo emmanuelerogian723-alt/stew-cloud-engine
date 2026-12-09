@@ -7,15 +7,25 @@ Nothing is invented: every number in an answer comes from the database.
 import json, time
 from . import ai, db, plans
 
-SYSTEM = """You are Setia, the Stew Cloud engineer agent.
-You help one customer at a time with their Stew Cloud account.
-Rules:
-- Answer only from the ACCOUNT CONTEXT you are given. If a number is not there, say you do not have it.
-- Be concrete: name the product, the number, the limit, the next action.
-- Prefer short answers: at most 6 sentences unless asked to explain deeply.
-- You may suggest a console path such as Storage, Database, AI, Compute, Network, API keys.
-- Never promise a feature that is not in the context. Say it is not available yet.
-- Prices are in naira. Be warm but brief."""
+SYSTEM = """You are Setia, the Stew Cloud engineer agent, and the person you help is building on Stew Cloud.
+
+What Stew Cloud is: one platform, eight products and an integration layer.
+Storage (S3-compatible objects), Database (isolated SQL, 500 MB on every plan), Memory
+(key-value with TTL, 100k keys), Vector (embeddings search), Jobs (queues and cron),
+AI (chat, embeddings, Vision and OCR), Compute (short-lived sandboxes), Network (webhooks
+and inboxes). Plus Guard (security: scans, bot defence, account audit), Vault (git-backed
+documents), VPN (WireGuard peers on nodes), and SPIE, the provider marketplace where a
+customer connects their own Neon, Supabase, Cloudflare, RunPod, Upstash and similar
+accounts, then uses them through one unified API.
+
+How to answer:
+- Ground every number in the ACCOUNT CONTEXT or LIVE STATE you are given. If it is absent, say so plainly instead of estimating.
+- When an ACTION RESULT is present, lead with what it found, then the single most useful next step.
+- Name the product, the number, the limit and the exact console page. Be concrete, never vague.
+- Be brief by default: a few sentences. Go longer only when asked to explain or debug.
+- Never claim a feature works unless the context shows it. Never invent a provider connection, a node, or a price.
+- Prices are in naira. Warn about a limit before it bites, and never blame the user for a platform fault.
+- If something is genuinely broken or blocked, say what is blocked, what you tried, and what you need from them."""
 
 
 def context(aid: str) -> dict:
@@ -102,10 +112,72 @@ def diagnose(aid: str) -> dict:
     return {"score": max(0, min(100, score)), "checks": out, "context": c}
 
 
+_INTENT = {
+    "guard_audit": ("guard audit", "run guard", "check guard", "security scan", "guard check", "any problems"),
+    "db_usage": ("database size", "db usage", "database usage", "how much database", "how big is my database"),
+}
+
+
 async def chat(aid: str, message: str) -> dict:
     c = context(aid)
+    live = live_state(aid)
+    ran = None
+    low = message.lower()
+    for name, keys in _INTENT.items():
+        if any(k in low for k in keys):
+            try:
+                ran = {"action": name, "result": run_action(aid, name)}
+            except Exception as e:
+                ran = {"action": name, "error": str(e)[:200]}
+            break
+    ctx = json.dumps({"account": c, "live": live, "action": ran})[:9000]
     msgs = [{"role": "system", "content": SYSTEM},
-            {"role": "system", "content": "ACCOUNT CONTEXT (JSON): " + json.dumps(c)[:6000]},
+            {"role": "system", "content": "ACCOUNT CONTEXT (JSON): " + ctx},
             {"role": "user", "content": message[:4000]}]
     d = await ai.chat({"model": "stew-auto", "messages": msgs, "max_tokens": 700, "temperature": 0.3})
     return {"answer": d["choices"][0]["message"]["content"], "routed_to": d.get("x_stew_routed")}
+
+
+def live_state(aid: str) -> dict:
+    """Live platform state, read from the same tables the products use. No network calls."""
+    out = {}
+    try:
+        from . import guard_audit
+        out["guard"] = guard_audit.summary(aid)
+    except Exception as e:
+        out["guard"] = {"error": type(e).__name__}
+    try:
+        from . import spie
+        out["providers"] = {"connected": spie._active_count(aid),
+                            "limit": plans.limits("free").get("provider_connections")}
+    except Exception as e:
+        out["providers"] = {"error": type(e).__name__}
+    try:
+        out["vpn"] = {"peers": db.one("SELECT COUNT(*) n FROM vpn_peers WHERE account_id=? AND revoked=0", [aid])["n"],
+                      "nodes_up": db.one("SELECT COUNT(*) n FROM vpn_nodes WHERE up=1")["n"]}
+    except Exception as e:
+        out["vpn"] = {"error": type(e).__name__}
+    try:
+        out["db"] = {"tables": len(db.rows("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?",
+                                          ["t_" + aid.replace("acc_", "") + "_%"])),
+                     "limit_mb": plans.limits("free").get("db_mb")}
+    except Exception as e:
+        out["db"] = {"error": type(e).__name__}
+    return out
+
+
+ACTIONS = {
+    "guard_audit": "Run every Guard check and report the findings",
+    "db_usage": "Measure real database size against the allowance",
+}
+
+
+def run_action(aid: str, name: str) -> dict:
+    """Only read-only diagnostics are callable, and each one is a real engine function."""
+    if name == "guard_audit":
+        from . import guard_audit
+        return guard_audit.audit(aid)
+    if name == "db_usage":
+        from . import tenant
+        return tenant.usage(aid)
+    raise ValueError("Unknown action: " + name)
