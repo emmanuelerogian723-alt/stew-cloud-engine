@@ -28,6 +28,10 @@ def _enc(s: str) -> str: return _fernet().encrypt(s.encode()).decode()
 def _dec(s: str) -> str: return _fernet().decrypt(s.encode()).decode()
 
 def init():
+    try:
+        db.run("ALTER TABLE provider_connections ADD COLUMN auth_mode TEXT DEFAULT 'key'")
+    except Exception:
+        pass
     for sql in (
         "CREATE TABLE IF NOT EXISTS provider_connections(id TEXT PRIMARY KEY, account_id TEXT, provider TEXT, "
         "label TEXT, creds_enc TEXT, status TEXT, detail TEXT, last_check INTEGER, created_at INTEGER, "
@@ -630,3 +634,9 @@ def spie_op(service: str, action: str, b: OpIn, a=Depends(_dep)):
         _fail(e)
     auth.meter(a["aid"], "network")
     return out
+
+
+def _active_count(aid: str) -> int:
+    return db.one("SELECT COUNT(*) n FROM provider_connections WHERE account_id=? AND revoked=0", [aid])["n"]
+
+PROVIDERS = {p["id"]: p for p in CATALOG}
