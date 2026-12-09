@@ -220,7 +220,8 @@ class SqlIn(BaseModel):
 @app.post("/v1/database/query")
 async def sql(b: SqlIn, a=Depends(auth.require("database"))):
     try:
-        out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args)
+        limit = plans.limits(a["plan"]).get("db_mb")
+        out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args, limit)
     except Exception as e:
         msg = str(e).split("\n")[0][:200]
         raise HTTPException(400, f"SQL rejected: {msg}")
@@ -231,6 +232,16 @@ async def sql(b: SqlIn, a=Depends(auth.require("database"))):
 async def tables(a=Depends(auth.require("database"))):
     auth.meter(a["aid"], "database")
     return {"tables": await asyncio.to_thread(tenant.tables, a["aid"])}
+
+@app.get("/v1/database/usage")
+async def db_usage(a=Depends(auth.require("database"))):
+    """How much of the account's database allowance is really used."""
+    u = await asyncio.to_thread(tenant.usage, a["aid"])
+    limit = plans.limits(a["plan"]).get("db_mb") or 500
+    auth.meter(a["aid"], "database")
+    return {**u, "limit_mb": limit,
+            "percent": round(min(100, u["mb"] / limit * 100), 1) if limit else 0,
+            "full": u["mb"] >= limit}
 
 # ───────────────────────── memory
 class MemIn(BaseModel):
@@ -720,7 +731,8 @@ async def dashboard(a=Depends(auth.require("keys"))):
     return {"account": {"id": a["aid"], "email": a["email"], "plan": a["plan"]},
             "usage": {"today": today_used, "limit": limit["calls_day"], "by_service": by_service},
             "keys": keys, "storage": {"files": files["n"], "bytes": files["b"]},
-            "jobs": jobs, "limits": limit, "engine": {"version": "1.1.0", "region": "fra"}}
+            "jobs": jobs, "limits": limit, "engine": {"version": "1.1.0", "region": "fra"},
+            "guard": guardaudit.summary(a["aid"])}
 
 # ---------------------------------------------------------------- profile
 from .profile import router as profile_router, ensure_columns
@@ -1075,7 +1087,7 @@ async def vpn_howto():
     return {"how_to": vpnmod.HOW_TO, "countries": [{"code": c["code"], "name": c["name"], "city": c["city"]} for c in vpnmod.COUNTRIES]}
 
 # ───────────────────────── Stew Guard
-from . import guard as guardmod, ops, reputation, guard_ai
+from . import guard as guardmod, ops, reputation, guard_ai, guard_audit as guardaudit
 
 class GuardCodeIn(BaseModel):
     code: str
@@ -1171,6 +1183,21 @@ async def guard_scan_upload(file: UploadFile = File(...), a=Depends(auth.require
     except Exception as e:
         ai = {"summary": f"AI review unavailable: {type(e).__name__}", "findings": [], "score": None}
     return {"ok": True, "name": name, "static": static, "ai": ai}
+
+@app.post("/v1/guard/audit")
+async def guard_audit(a=Depends(auth.require("ai"))):
+    """Run every Guard check against this account and return the findings."""
+    out = await asyncio.to_thread(guardaudit.audit, a["aid"])
+    auth.meter(a["aid"], "ai", 1)
+    return out
+
+@app.get("/v1/guard/findings")
+async def guard_findings(all: int = 0, a=Depends(auth.require("ai"))):
+    return {"findings": await asyncio.to_thread(guardaudit.findings, a["aid"], bool(all))}
+
+@app.post("/v1/guard/findings/{fid}/resolve")
+async def guard_resolve(fid: str, a=Depends(auth.require("ai"))):
+    return await asyncio.to_thread(guardaudit.resolve, a["aid"], fid)
 
 @app.get("/v1/guard/ai/status")
 def guard_ai_status(a=Depends(auth.console_account)):
