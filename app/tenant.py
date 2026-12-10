@@ -73,7 +73,7 @@ def _rewrite(aid, sql: str) -> str:
         return m.group(1) + _q(_qualified(p, name))
 
     return re.sub(
-        r"\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + _IDENT + r")",
+        r"\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + _IDENT + r"(?:\." + _IDENT + r")?)",
         table_sub, s, flags=re.I)
 
 
