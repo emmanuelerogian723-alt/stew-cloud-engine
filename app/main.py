@@ -475,6 +475,9 @@ app.include_router(nango_router)
 
 from .ollama import router as ollama_router
 app.include_router(ollama_router)
+
+from .projects import router as projects_router
+app.include_router(projects_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
 
@@ -651,13 +654,16 @@ async def compute_machines(a=Depends(auth.require("compute"))):
 async def db_table(name: str, limit: int = 50, offset: int = 0, order: str = "", q: str = "",
                    a=Depends(auth.require("database"))):
     """One table: its schema and its rows, always inside this account's namespace."""
+    tenant.check_egress(a["aid"], a["plan"])
     try:
         out = await asyncio.to_thread(tenant.browse, a["aid"], name, limit, offset, order, q)
         meta = await asyncio.to_thread(tenant.schema, a["aid"], name)
     except ValueError as e:
         raise HTTPException(404, str(e))
     auth.meter(a["aid"], "database")
-    return {**out, "schema": meta["columns"], "indexes": meta["indexes"]}
+    body = {**out, "schema": meta["columns"], "indexes": meta["indexes"]}
+    tenant.add_egress(a["aid"], len(json.dumps(body, default=str)))
+    return body
 
 
 @app.get("/v1/database/tables/{name}/schema")
@@ -1429,4 +1435,31 @@ async def guard_detect(b: DetectIn, a=Depends(auth.require("network"))):
     out = guardmod.detect(b.model_dump())
     guardmod.record_event(a["aid"], f"detect:{out['verdict']}", "high" if out["verdict"] == "bot" else "low",
                           "", "", out["kind"] + " score " + str(out["score"]))
+    return out
+
+
+# ── database: schemas, vectors and egress ───────────────────────
+@app.get("/v1/database/schemas")
+async def db_schemas(a=Depends(auth.require("database"))):
+    return {"schemas": await asyncio.to_thread(tenant.schemas, a["aid"]),
+            "egress": {"used_mb": tenant.egress_mb(a["aid"]),
+                       "limit_mb": plans.limits(a["plan"]).get("egress_mb")}}
+
+
+class SimilarIn(BaseModel):
+    column: str
+    vector: list[float]
+    limit: int = 10
+
+
+@app.post("/v1/database/tables/{name}/similar")
+async def db_similar(name: str, b: SimilarIn, a=Depends(auth.require("database"))):
+    """Nearest rows by cosine similarity, exact over the table's own rows."""
+    tenant.check_egress(a["aid"], a["plan"])
+    try:
+        out = await asyncio.to_thread(tenant.similar, a["aid"], name, b.column, b.vector, b.limit)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    auth.meter(a["aid"], "database")
+    tenant.add_egress(a["aid"], len(json.dumps(out, default=str)))
     return out

@@ -34,6 +34,23 @@ def _q(name):
     return '"' + name.replace('"', '""') + '"'
 
 
+def _qualified(prefix, name):
+    """`events` -> t_<acct>_events. `analytics.events` -> t_<acct>_analytics__events.
+
+    Logical schemas give a project its own namespace inside one database without
+    pretending SQLite has real schemas.
+    """
+    if "." in name:
+        sch, tbl = name.split(".", 1)
+        return prefix + _bare(sch) + "__" + _bare(tbl)
+    return prefix + name
+
+
+def _display(prefix, physical):
+    rest = physical[len(prefix):]
+    return rest.replace("__", ".", 1) if "__" in rest else rest
+
+
 def _prefix(aid):
     return "t_" + aid.replace("acc_", "") + "_"
 
@@ -53,7 +70,7 @@ def _rewrite(aid, sql: str) -> str:
         name = _bare(m.group(2))
         if name.upper() in ("NOT", "EXISTS", "SELECT", "IF"):
             return m.group(0)
-        return m.group(1) + _q(p + name)
+        return m.group(1) + _q(_qualified(p, name))
 
     return re.sub(
         r"\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + _IDENT + r")",
@@ -62,7 +79,7 @@ def _rewrite(aid, sql: str) -> str:
 
 def tables(aid):
     p = _prefix(aid)
-    return [r["name"][len(p):] for r in db.rows(
+    return [_display(p, r["name"]) for r in db.rows(
         "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ? ESCAPE '\\'",
         [p.replace("_", "\\_") + "%"])]
 
@@ -146,7 +163,7 @@ def _full(aid, name):
         raise ValueError("Table names are used without a prefix")
     if bare not in tables(aid):
         raise ValueError("No such table: " + bare)
-    return _prefix(aid) + bare
+    return _qualified(_prefix(aid), bare)
 
 
 def schema(aid, name):
@@ -211,3 +228,76 @@ def export_csv(aid, name, limit=5000):
     for r in out["rows"]:
         w.writerow(r)
     return buf.getvalue()
+
+
+# ── schemas, vectors and egress ──────────────────────────────────
+def schemas(aid: str) -> list[dict]:
+    """Logical schemas, derived from the tables that actually exist."""
+    out: dict[str, int] = {}
+    for t in tables(aid):
+        sch = t.split(".", 1)[0] if "." in t else "public"
+        out[sch] = out.get(sch, 0) + 1
+    return [{"name": k, "tables": v} for k, v in sorted(out.items())]
+
+
+def similar(aid: str, name: str, column: str, vector: list[float], limit: int = 10) -> dict:
+    """Exact cosine search over the rows of one table.
+
+    No approximate index is pretended. It reads up to 2000 rows, scores each one and
+    returns the closest, which is honest for the row counts this database allows.
+    """
+    import json, math
+    full = _full(aid, name)
+    col = _bare(column)
+    rows = run('SELECT rowid AS _rid, * FROM "%s" LIMIT 2000' % full)
+    cols = rows.get("columns") or rows.get("cols") or []
+    if col not in cols:
+        raise ValueError("No such column: " + col)
+    q = [float(x) for x in vector]
+    qn = math.sqrt(sum(x * x for x in q)) or 1.0
+    scored = []
+    for r in rows["rows"]:
+        raw = r.get(col)
+        if raw is None:
+            continue
+        try:
+            v = raw if isinstance(raw, list) else json.loads(raw)
+            v = [float(x) for x in v]
+        except Exception:
+            continue
+        if len(v) != len(q):
+            continue
+        vn = math.sqrt(sum(x * x for x in v)) or 1.0
+        dot = sum(a * b for a, b in zip(q, v))
+        scored.append((dot / (qn * vn), r))
+    scored.sort(key=lambda x: -x[0])
+    return {"table": _bare(name), "column": col, "scanned": len(rows["rows"]),
+            "matches": [{"score": round(s, 4), "row": {k: v for k, v in r.items() if k != "_rid"}}
+                        for s, r in scored[:max(1, min(limit, 50))]]}
+
+
+def egress_mb(aid: str) -> float:
+    import time as _t
+    month = _t.strftime("%Y-%m")
+    r = db.one("SELECT COALESCE(SUM(mb),0) n FROM egress WHERE account_id=? AND month=?", [aid, month])
+    return round(float((r or {}).get("n") or 0), 3)
+
+
+def add_egress(aid: str, nbytes: int):
+    import time as _t
+    if nbytes <= 0:
+        return
+    month = _t.strftime("%Y-%m")
+    db.run("INSERT INTO egress(account_id, month, mb) VALUES(?,?,?)",
+           [aid, month, nbytes / 1048576])
+
+
+def check_egress(aid: str, plan: str):
+    from fastapi import HTTPException
+    from . import plans
+    cap = plans.limits(plan).get("egress_mb") or 1024
+    used = egress_mb(aid)
+    if used >= cap:
+        raise HTTPException(402, f"Monthly egress of {cap} MB is used up on the {plan} plan. "
+                                 "Upgrade, or wait for the month to roll over.")
+    return {"used_mb": used, "limit_mb": cap}
