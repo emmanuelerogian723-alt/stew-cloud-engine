@@ -478,6 +478,13 @@ app.include_router(ollama_router)
 
 from .projects import router as projects_router
 app.include_router(projects_router)
+
+from .admin import router as admin_router, init as admin_init
+app.include_router(admin_router)
+try:
+    admin_init()
+except Exception:
+    pass
 from .infra import router as infra_router
 app.include_router(infra_router)
 
