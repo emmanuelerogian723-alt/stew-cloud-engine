@@ -249,7 +249,7 @@ def similar(aid: str, name: str, column: str, vector: list[float], limit: int = 
     import json, math
     full = _full(aid, name)
     col = _bare(column)
-    rows = run('SELECT rowid AS _rid, * FROM "%s" LIMIT 2000' % full)
+    rows = db.run('SELECT rowid AS _rid, * FROM "%s" LIMIT 2000' % full)
     cols = rows.get("columns") or rows.get("cols") or []
     if col not in cols:
         raise ValueError("No such column: " + col)
