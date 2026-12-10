@@ -101,7 +101,7 @@ async def stats(email: str = Depends(require_admin)):
         "paused_projects": one("SELECT COUNT(*) n FROM projects WHERE status='paused'").get("n", 0),
         "keys": one("SELECT COUNT(*) n FROM api_keys WHERE revoked=0").get("n", 0),
         "connections": one("SELECT COUNT(*) n FROM provider_connections WHERE revoked=0").get("n", 0),
-        "calls_today": one("SELECT COUNT(*) n FROM usage WHERE at > ?", [int(time.time()) - 86400]).get("n", 0),
+        "calls_today": one("SELECT COUNT(*) n FROM usage WHERE ts > ?", [int(time.time()) - 86400]).get("n", 0),
         "plans": plans,
     }
 
@@ -146,7 +146,7 @@ async def user_detail(uid: str, email: str = Depends(require_admin)):
         "keys": rows("SELECT id,label,prefix,scopes,revoked,created_at,last_used FROM api_keys WHERE account_id=? ORDER BY created_at DESC"),
         "connections": rows("SELECT id,provider,label,revoked,created_at FROM provider_connections WHERE account_id=? ORDER BY created_at DESC"),
         "files": (db.one("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE account_id=?", [uid]) or {}),
-        "calls_7d": (db.one("SELECT COUNT(*) n FROM usage WHERE account_id=? AND at > ?", [uid, int(time.time()) - 604800]) or {}).get("n", 0),
+        "calls_7d": (db.one("SELECT COUNT(*) n FROM usage WHERE account_id=? AND ts > ?", [uid, int(time.time()) - 604800]) or {}).get("n", 0),
         "audit": rows("SELECT action,target,detail,at FROM admin_audit WHERE target=? ORDER BY at DESC LIMIT 20"),
     }
 
