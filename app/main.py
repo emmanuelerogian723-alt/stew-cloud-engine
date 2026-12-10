@@ -472,6 +472,9 @@ app.include_router(spie_router)
 
 from .nango import router as nango_router
 app.include_router(nango_router)
+
+from .ollama import router as ollama_router
+app.include_router(ollama_router)
 from .infra import router as infra_router
 app.include_router(infra_router)
 
