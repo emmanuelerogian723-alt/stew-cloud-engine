@@ -164,7 +164,7 @@ def schema(aid, name):
         # libSQL can refuse PRAGMA over the pipeline, so infer from a zero-row probe
         probe = db.run('SELECT * FROM %s LIMIT 1' % _q(full))
         cols = [{"name": c, "type": "any", "notnull": False, "default": None, "primary_key": False}
-                for c in probe["columns"]]
+                for c in (probe.get("columns") or probe.get("cols") or [])]
     indexes = []
     try:
         for ix in db.run("PRAGMA index_list(%s)" % _q(full))["rows"]:
@@ -195,7 +195,8 @@ def browse(aid, name, limit=50, offset=0, order="", q=""):
             order_by = " ORDER BY %s" % _q(order)
     rows = db.run("SELECT * FROM %s%s%s LIMIT %d OFFSET %d" % (_q(full), where, order_by, limit, offset), args)
     total = db.run("SELECT COUNT(*) n FROM %s%s" % (_q(full), where), args)["rows"][0]["n"]
-    return {"table": _bare(name), "rows": rows["rows"], "columns": rows["columns"],
+    return {"table": _bare(name), "rows": rows["rows"],
+            "columns": rows.get("columns") or rows.get("cols") or [],
             "total": total, "limit": limit, "offset": offset}
 
 
