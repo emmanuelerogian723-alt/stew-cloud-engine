@@ -20,6 +20,20 @@ _USAGE_CACHE: dict[str, tuple[float, int]] = {}
 CACHE_TTL = 45
 
 
+_IDENT = r'(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_]*)'
+
+
+def _bare(name):
+    n = (name or "").strip()
+    if len(n) >= 2 and n[0] == n[-1] and n[0] in '"`[':
+        return n[1:-1]
+    return n
+
+
+def _q(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _prefix(aid):
     return "t_" + aid.replace("acc_", "") + "_"
 
@@ -35,11 +49,15 @@ def _rewrite(aid, sql: str) -> str:
     s = re.sub(r"(?i)(\bindex\s+(?:if\s+not\s+exists\s+)?[A-Za-z_][A-Za-z0-9_]*\s+on\s+)([A-Za-z_][A-Za-z0-9_]*)",
                index_sub, s)
 
+    def table_sub(m):
+        name = _bare(m.group(2))
+        if name.upper() in ("NOT", "EXISTS", "SELECT", "IF"):
+            return m.group(0)
+        return m.group(1) + _q(p + name)
+
     return re.sub(
-        r"\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)",
-        lambda m: m.group(0).replace(m.group(2), p + m.group(2))
-        if m.group(2).upper() not in ("NOT", "EXISTS", "SELECT") else m.group(0),
-        s, flags=re.I)
+        r"\b(FROM|JOIN|INTO|UPDATE|TABLE|EXISTS)\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + _IDENT + r")",
+        table_sub, s, flags=re.I)
 
 
 def tables(aid):
@@ -118,3 +136,77 @@ def execute(aid, sql: str, args=None, limit_mb: int | None = None):
         _USAGE_CACHE.pop(aid, None)
     return {"rows": res["rows"], "columns": res["cols"], "affected": res["affected"],
             "last_id": res["last_id"]}
+
+
+# ── Supabase-style schema browser ────────────────────────────────
+def _full(aid, name):
+    """The real, namespaced table name, refusing anything that is not this account's."""
+    bare = _bare(name)
+    if not bare or bare.startswith("t_"):
+        raise ValueError("Table names are used without a prefix")
+    if bare not in tables(aid):
+        raise ValueError("No such table: " + bare)
+    return _prefix(aid) + bare
+
+
+def schema(aid, name):
+    """Columns, types, keys, indexes and row count for one table."""
+    full = _full(aid, name)
+    cols = []
+    try:
+        for c in db.run("PRAGMA table_info(%s)" % _q(full))["rows"]:
+            cols.append({"name": c.get("name"), "type": c.get("type") or "any",
+                         "notnull": bool(c.get("notnull")), "default": c.get("dflt_value"),
+                         "primary_key": bool(c.get("pk"))})
+    except Exception:
+        pass
+    if not cols:
+        # libSQL can refuse PRAGMA over the pipeline, so infer from a zero-row probe
+        probe = db.run('SELECT * FROM %s LIMIT 1' % _q(full))
+        cols = [{"name": c, "type": "any", "notnull": False, "default": None, "primary_key": False}
+                for c in probe["columns"]]
+    indexes = []
+    try:
+        for ix in db.run("PRAGMA index_list(%s)" % _q(full))["rows"]:
+            nm = ix.get("name")
+            idx_cols = [r.get("name") for r in db.run("PRAGMA index_info(%s)" % _q(nm))["rows"]]
+            indexes.append({"name": nm, "unique": bool(ix.get("unique")), "columns": idx_cols})
+    except Exception:
+        pass
+    count = db.run("SELECT COUNT(*) n FROM %s" % _q(full))["rows"][0]["n"]
+    return {"table": _bare(name), "columns": cols, "indexes": indexes, "count": count}
+
+
+def browse(aid, name, limit=50, offset=0, order="", q=""):
+    """Rows from one table, with paging and an optional text filter across all columns."""
+    full = _full(aid, name)
+    limit = max(1, min(int(limit or 50), 500))
+    offset = max(0, int(offset or 0))
+    where, args = "", []
+    if q:
+        sch = schema(aid, name)["columns"]
+        clauses = ["CAST(%s AS TEXT) LIKE ?" % _q(c["name"]) for c in sch]
+        where = " WHERE (" + " OR ".join(clauses) + ")"
+        args = ["%" + q + "%"] * len(clauses)
+    order_by = ""
+    if order:
+        safe = [c["name"] for c in schema(aid, name)["columns"]]
+        if order in safe:
+            order_by = " ORDER BY %s" % _q(order)
+    rows = db.run("SELECT * FROM %s%s%s LIMIT %d OFFSET %d" % (_q(full), where, order_by, limit, offset), args)
+    total = db.run("SELECT COUNT(*) n FROM %s%s" % (_q(full), where), args)["rows"][0]["n"]
+    return {"table": _bare(name), "rows": rows["rows"], "columns": rows["columns"],
+            "total": total, "limit": limit, "offset": offset}
+
+
+def export_csv(aid, name, limit=5000):
+    import csv, io
+    full = _full(aid, name)
+    out = db.run('SELECT * FROM %s LIMIT %d' % (_q(full), min(int(limit), 20000)))
+    cols = out["columns"] or ["empty"]
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=cols)
+    w.writeheader()
+    for r in out["rows"]:
+        w.writerow(r)
+    return buf.getvalue()

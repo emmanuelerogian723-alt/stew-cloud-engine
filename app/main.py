@@ -228,6 +228,35 @@ async def sql(b: SqlIn, a=Depends(auth.require("database"))):
     auth.meter(a["aid"], "database", max(1, len(out["rows"])))
     return out
 
+class DbKeyIn(BaseModel):
+    label: str = "database key"
+
+
+@app.post("/v1/database/keys")
+async def db_key(b: DbKeyIn, a=Depends(auth.require("keys"))):
+    """A key that reaches this account's database and nothing else."""
+    lim = plans.limits(a["plan"])["keys"]
+    n = db.one("SELECT COUNT(*) n FROM api_keys WHERE account_id=? AND revoked=0", [a["aid"]])["n"]
+    if n >= lim:
+        raise HTTPException(402, "Your " + str(a["plan"]) + " plan allows " + str(lim) + " keys. Upgrade to add more.")
+    return await asyncio.to_thread(auth.mint_key, a["aid"], b.label, "database")
+
+
+@app.get("/v1/database/api")
+async def db_api(a=Depends(auth.require("database"))):
+    """How to reach this database from outside the console."""
+    lim = plans.limits(a["plan"])
+    return {"scope": "database", "auth": "Authorization: Bearer <database key>",
+            "base": "https://stew-cloud-engine.onrender.com",
+            "endpoints": ["POST /v1/database/query {sql,args}",
+                           "GET /v1/database/tables",
+                           "GET /v1/database/tables/{name}?limit=50&offset=0&q=",
+                           "GET /v1/database/tables/{name}/schema",
+                           "POST /v1/database/export {table}",
+                           "GET /v1/database/usage"],
+            "limits": {"db_mb": lim.get("db_mb"), "calls_day": lim.get("calls_day")}}
+
+
 @app.get("/v1/database/tables")
 async def tables(a=Depends(auth.require("database"))):
     auth.meter(a["aid"], "database")
@@ -616,11 +645,26 @@ async def compute_machines(a=Depends(auth.require("compute"))):
 
 # ───────────────────────── Database extras
 @app.get("/v1/database/tables/{name}")
-async def db_table(name: str, limit: int = 50, a=Depends(auth.require("database"))):
+async def db_table(name: str, limit: int = 50, offset: int = 0, order: str = "", q: str = "",
+                   a=Depends(auth.require("database"))):
+    """One table: its schema and its rows, always inside this account's namespace."""
+    try:
+        out = await asyncio.to_thread(tenant.browse, a["aid"], name, limit, offset, order, q)
+        meta = await asyncio.to_thread(tenant.schema, a["aid"], name)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
     auth.meter(a["aid"], "database")
-    info = await asyncio.to_thread(db.table_info, a["aid"], name)
-    rows = await asyncio.to_thread(db.run, f'SELECT * FROM "{name}" LIMIT {min(limit, 200)}')
-    return {**info, "rows": rows["rows"], "columns": rows["columns"]}
+    return {**out, "schema": meta["columns"], "indexes": meta["indexes"]}
+
+
+@app.get("/v1/database/tables/{name}/schema")
+async def db_schema(name: str, a=Depends(auth.require("database"))):
+    try:
+        out = await asyncio.to_thread(tenant.schema, a["aid"], name)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    auth.meter(a["aid"], "database")
+    return out
 
 class ExportIn(BaseModel):
     table: str
@@ -628,7 +672,7 @@ class ExportIn(BaseModel):
 @app.post("/v1/database/export")
 async def db_export(b: ExportIn, a=Depends(auth.require("database"))):
     auth.meter(a["aid"], "database")
-    csv_text = await asyncio.to_thread(db.export_csv, a["aid"], b.table)
+    csv_text = await asyncio.to_thread(tenant.export_csv, a["aid"], b.table)
     return PlainTextResponse(csv_text, media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="{b.table}.csv"'})
 
