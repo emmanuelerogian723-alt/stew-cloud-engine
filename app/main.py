@@ -101,6 +101,11 @@ async def signup(b: SignupIn, request: Request):
     if "@" not in b.email or "." not in b.email.split("@")[-1]:
         raise HTTPException(400, "Enter a valid email address")
     out = await asyncio.to_thread(auth.create_account, b.email, b.name)
+    # every new account starts with every product on, or the first call fails with
+    # "turned off" and the quickstart is a dead end
+    for pid in plans.PRODUCT_IDS:
+        db.run("INSERT OR IGNORE INTO products(account_id,product,enabled_at,config) VALUES(?,?,?,?)",
+               [out["account_id"], pid, int(time.time()), "{}"])
     asyncio.create_task(mail.send(b.email, "Your Stew Cloud key",
         f"<p>Welcome to Stew Cloud.</p><p>Your API key was shown once on screen. Keep it safe.</p><p>Docs: {config.PUBLIC_URL}/docs</p>"))
     return out
