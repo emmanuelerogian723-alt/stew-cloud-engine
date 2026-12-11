@@ -358,6 +358,14 @@ class JobIn(BaseModel):
 @app.post("/v1/jobs")
 async def job_new(b: JobIn, a=Depends(auth.require("jobs"))):
     if b.kind not in ("webhook", "email", "echo"): raise HTTPException(400, "kind must be webhook, email or echo")
+    if b.kind == "webhook":
+        url = (b.payload or {}).get("url") if isinstance(b.payload, dict) else None
+        if not url:
+            raise HTTPException(400, "A webhook job needs payload.url")
+        try:
+            await asyncio.to_thread(network._check, url)
+        except Exception as e:
+            raise HTTPException(400, f"Webhook URL rejected: {e}")
     auth.meter(a["aid"], "jobs")
     return {"id": jobs.enqueue(a["aid"], b.kind, b.payload, min(b.delay, 86400 * 7)), "status": "queued"}
 
