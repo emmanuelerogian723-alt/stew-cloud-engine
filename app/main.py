@@ -1596,3 +1596,73 @@ async def key_delete(key_id: str, a=Depends(auth.console_account)):
     from .console import log_event as _log
     _log(a["aid"], "key_deleted", key_id)
     return {"deleted": key_id}
+
+# ───────────────────────── billing: wallet, ledger, usage, invoices
+from . import money
+
+class DepositIn(BaseModel):
+    amount_ngn: int
+
+class RefIn(BaseModel):
+    reference: str
+
+class LimitIn(BaseModel):
+    daily_ngn: int = 0
+    monthly_ngn: int = 0
+
+@app.get("/v1/billing/wallet")
+async def wallet_get(a=Depends(auth.console_account)):
+    w = await asyncio.to_thread(money._wallet, a["aid"])
+    return {"balance_kobo": w["balance_kobo"], "balance_ngn": w["balance_kobo"] / 100,
+            "auto_topup": w["auto_topup"], "plan": a["plan"],
+            "limit": await asyncio.to_thread(money.spending_limit, a["aid"])}
+
+@app.get("/v1/billing/wallet/transactions")
+async def wallet_txs(a=Depends(auth.console_account)):
+    return {"transactions": await asyncio.to_thread(money.transactions, a["aid"])}
+
+@app.get("/v1/billing/ledger")
+async def wallet_ledger(a=Depends(auth.console_account)):
+    return {"entries": await asyncio.to_thread(money.ledger, a["aid"])}
+
+@app.post("/v1/billing/wallet/deposit")
+async def wallet_deposit(b: DepositIn, a=Depends(auth.console_account)):
+    try:
+        return await money.deposit(a, int(b.amount_ngn) * 100)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+@app.post("/v1/billing/wallet/verify")
+async def wallet_verify(b: RefIn, a=Depends(auth.console_account)):
+    out = await money.verify_deposit(b.reference)
+    if not out:
+        raise HTTPException(402, "Paystack has not confirmed this payment")
+    return out
+
+@app.get("/v1/billing/usage")
+async def billing_usage(days: int = 30, a=Depends(auth.console_account)):
+    return {"usage": await asyncio.to_thread(money.usage_by_product, a["aid"], days), "days": days}
+
+@app.get("/v1/billing/invoices")
+async def billing_invoices(a=Depends(auth.console_account)):
+    return {"invoices": await asyncio.to_thread(money.invoices, a["aid"])}
+
+@app.post("/v1/billing/invoices")
+async def billing_invoice_new(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(money.invoice, a["aid"])
+
+@app.get("/v1/billing/spend-limit")
+async def billing_limit(a=Depends(auth.console_account)):
+    return await asyncio.to_thread(money.spending_limit, a["aid"])
+
+@app.post("/v1/billing/spend-limit")
+async def billing_limit_set(b: LimitIn, a=Depends(auth.console_account)):
+    return await asyncio.to_thread(money.set_limit, a["aid"], b.daily_ngn * 100, b.monthly_ngn * 100)
+
+@app.get("/v1/admin/revenue")
+async def admin_revenue(a=Depends(auth.console_account)):
+    if not _is_owner(a):
+        raise HTTPException(403, "Owner only")
+    return await asyncio.to_thread(money.revenue)

@@ -158,9 +158,17 @@ def require(service: str):
         return row
     return dep
 
-def meter(account_id: str, service: str, units: float = 1.0):
+BILLABLE = {"storage", "database", "memory", "vector", "network", "jobs", "compute", "ai_tokens"}
+
+def meter(account_id: str, service: str, units: float = 1.0, plan: str | None = None):
     db.run("INSERT INTO usage(account_id,service,units,ts,day) VALUES(?,?,?,?,?)",
            [account_id, service, units, int(time.time()), today()])
+    if service in BILLABLE:
+        try:
+            from . import money
+            money.record(account_id, service, units, plan=plan or "free")
+        except Exception:
+            pass   # billing must never break the request that produced the usage
 
 # ───────────────────────── session-or-key guard for the console
 def console_account(request: Request) -> dict:
