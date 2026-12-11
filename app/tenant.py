@@ -66,6 +66,11 @@ def _rewrite(aid, sql: str) -> str:
     s = re.sub(r"(?i)(\bindex\s+(?:if\s+not\s+exists\s+)?[A-Za-z_][A-Za-z0-9_]*\s+on\s+)([A-Za-z_][A-Za-z0-9_]*)",
                index_sub, s)
 
+    def trigger_sub(m):
+        return m.group(1) + _q(p + _bare(m.group(2)))
+    s = re.sub(r"(?i)(\btrigger\s+(?:if\s+not\s+exists\s+)?[A-Za-z_][A-Za-z0-9_]*\s+.*?\bon\s+)(" + _IDENT + r")",
+               trigger_sub, s)
+
     def table_sub(m):
         name = _bare(m.group(2))
         if name.upper() in ("NOT", "EXISTS", "SELECT", "IF"):
@@ -135,9 +140,12 @@ def _used_bytes(aid) -> int:
 
 
 def execute(aid, sql: str, args=None, limit_mb: int | None = None):
+    from . import dbfeatures
+    dbfeatures.guard(aid, sql)
     if _BLOCK.search(sql):
         raise ValueError("That statement touches a protected object")
-    if ";" in sql.strip().rstrip(";"):
+    _is_trigger = raw.lower().startswith("create trigger")
+    if not _is_trigger and ";" in sql.strip().rstrip(";"):
         raise ValueError("One statement per call")
     raw = sql.strip().rstrip(";")
     if limit_mb and _WRITE.match(raw):

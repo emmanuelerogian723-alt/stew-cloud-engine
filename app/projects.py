@@ -22,6 +22,11 @@ def init():
         id TEXT PRIMARY KEY, account_id TEXT, name TEXT, slug TEXT, status TEXT,
         region TEXT, notes TEXT, created_at REAL, last_active REAL, paused_at REAL)""")
     db.run("""CREATE TABLE IF NOT EXISTS egress(account_id TEXT, month TEXT, mb REAL)""")
+    for col, decl in (("pin_hash", "TEXT DEFAULT ''"), ("color", "TEXT DEFAULT 'blue'")):
+        try:
+            db.run("ALTER TABLE projects ADD COLUMN %s %s" % (col, decl))
+        except Exception:
+            pass
 
 
 def _slug(name: str, aid: str) -> str:
@@ -40,10 +45,18 @@ def _count(aid: str) -> int:
     return db.one("SELECT COUNT(*) n FROM projects WHERE account_id=?", [aid])["n"]
 
 
+def _own(aid: str, pid: str) -> dict:
+    r = db.one("SELECT * FROM projects WHERE id=? AND account_id=?", [pid, aid])
+    if not r:
+        raise HTTPException(404, "No such project")
+    return r
+
+
 def row(r: dict) -> dict:
     return {"id": r["id"], "name": r["name"], "slug": r["slug"], "status": r["status"],
             "region": r["region"], "notes": r["notes"] or "", "created_at": r["created_at"],
-            "last_active": r["last_active"], "paused_at": r["paused_at"]}
+            "last_active": r["last_active"], "paused_at": r["paused_at"],
+            "color": r.get("color") or "blue", "locked": bool(r.get("pin_hash"))}
 
 
 def list_projects(aid: str) -> dict:
@@ -51,16 +64,17 @@ def list_projects(aid: str) -> dict:
     return {"projects": [row(r) for r in rows]}
 
 
-def create(aid: str, plan: str, name: str, region: str = "eu-north-1", notes: str = "") -> dict:
+def create(aid: str, plan: str, name: str, region: str = "eu-north-1", notes: str = "",
+           color: str = "blue") -> dict:
     lim = _limit(plan)
     if _count(aid) >= lim:
         raise HTTPException(402, f"The {plan} plan allows {lim} projects. Upgrade to add more.")
     pid = "prj_" + auth.new_key()[0][:16]
     now = time.time()
-    db.run("INSERT INTO projects(id,account_id,name,slug,status,region,notes,created_at,last_active,paused_at) "
-           "VALUES(?,?,?,?,?,?,?,?,?,?)",
+    db.run("INSERT INTO projects(id,account_id,name,slug,status,region,notes,created_at,last_active,paused_at,color) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
            [pid, aid, (name or "Untitled project").strip()[:60], _slug(name, aid), ACTIVE,
-            region, notes[:300], now, now, 0])
+            region, notes[:300], now, now, 0, (color or "blue")[:16]])
     return row(db.one("SELECT * FROM projects WHERE id=?", [pid]))
 
 
@@ -201,3 +215,36 @@ try:
 except Exception:
     pass  # the database may not be reachable yet; routes retry on first use
 
+
+
+# ── project secret code ──────────────────────────────────────────
+class PinIn(BaseModel):
+    pin: str
+
+
+def set_pin(aid: str, pid: str, pin: str) -> dict:
+    p = _own(aid, pid)
+    pin = (pin or "").strip()
+    if pin and not (4 <= len(pin) <= 32):
+        raise HTTPException(400, "A secret code must be 4 to 32 characters")
+    db.run("UPDATE projects SET pin_hash=? WHERE id=?", [auth.pw_hash(pin) if pin else "", p["id"]])
+    return {"ok": True, "locked": bool(pin)}
+
+
+def unlock(aid: str, pid: str, pin: str) -> dict:
+    p = _own(aid, pid)
+    if not p.get("pin_hash"):
+        return {"ok": True, "locked": False}
+    if not auth.pw_verify((pin or "").strip(), p["pin_hash"]):
+        raise HTTPException(403, "That secret code is not right")
+    return {"ok": True, "locked": True}
+
+
+@router.post("/{pid}/pin")
+async def route_set_pin(pid: str, b: PinIn, a=Depends(auth.require("projects"))):
+    return await asyncio.to_thread(set_pin, a["aid"], pid, b.pin)
+
+
+@router.post("/{pid}/unlock")
+async def route_unlock(pid: str, b: PinIn, a=Depends(auth.require("projects"))):
+    return await asyncio.to_thread(unlock, a["aid"], pid, b.pin)

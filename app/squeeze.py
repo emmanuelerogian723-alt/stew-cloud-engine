@@ -120,3 +120,29 @@ def init_refs():
     db.run("""CREATE TABLE IF NOT EXISTS chunk_refs(
         account_id TEXT, hash TEXT, bytes INTEGER, raw INTEGER, created_at INTEGER,
         PRIMARY KEY(account_id, hash))""")
+
+
+# ── inline values (memory keys, small documents) ─────────────────
+def pack_value(text: str) -> str:
+    """Compress a stored value only when it is worth compressing, marked so it round-trips."""
+    try:
+        if len(text) < 2048:
+            return text
+        import zstandard as zstd
+        blob = zstd.ZstdCompressor(level=19).compress(text.encode())
+        if len(blob) >= len(text) * 0.9:
+            return text
+        import base64
+        return "zsq:" + base64.b64encode(blob).decode()
+    except Exception:
+        return text
+
+
+def unpack_value(text: str) -> str:
+    try:
+        if not isinstance(text, str) or not text.startswith("zsq:"):
+            return text
+        import base64, zstandard as zstd
+        return zstd.ZstdDecompressor().decompress(base64.b64decode(text[4:])).decode()
+    except Exception:
+        return text

@@ -1478,3 +1478,63 @@ async def squeeze_stats(a=Depends(auth.require("storage"))):
     """What deduplication and compression actually saved on this account."""
     from . import squeeze
     return await asyncio.to_thread(squeeze.stats, a["aid"])
+
+
+# ───────────────────────── Database policies, changes, batch
+class PolicyIn(BaseModel):
+    table: str
+    op: str
+    allow: bool = True
+    row_filter: str = ""
+
+
+@app.get("/v1/database/policies")
+async def list_policies(a=Depends(auth.require("database"))):
+    from . import dbfeatures
+    return {"policies": await asyncio.to_thread(dbfeatures.policies, a["aid"])}
+
+
+@app.post("/v1/database/policies")
+async def put_policy(b: PolicyIn, a=Depends(auth.require("database"))):
+    from . import dbfeatures
+    try:
+        out = await asyncio.to_thread(dbfeatures.set_policy, a["aid"], b.table, b.op, b.allow, b.row_filter)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"policy": out}
+
+
+@app.delete("/v1/database/policies")
+async def drop_policy(table: str, op: str = "", a=Depends(auth.require("database"))):
+    from . import dbfeatures
+    await asyncio.to_thread(dbfeatures.clear_policy, a["aid"], table, op or None)
+    return {"ok": True}
+
+
+@app.get("/v1/database/changes")
+async def db_changes(table: str = "", since: int = 0, limit: int = 50,
+                     a=Depends(auth.require("database"))):
+    from . import dbfeatures
+    ev = await asyncio.to_thread(dbfeatures.changes, a["aid"], table, since, limit)
+    return {"changes": ev, "now": int(time.time() * 1000)}
+
+
+class BatchIn(BaseModel):
+    statements: list[dict]
+
+
+@app.post("/v1/database/batch")
+async def db_batch(b: BatchIn, a=Depends(auth.require("database"))):
+    """Many statements in one round trip, in order, stopping at the first error."""
+    if len(b.statements) > 50:
+        raise HTTPException(400, "A batch is limited to 50 statements")
+    out = []
+    for st in b.statements:
+        sql = (st or {}).get("sql", "")
+        try:
+            out.append(await asyncio.to_thread(tenant.execute, a["aid"], sql, st.get("args")))
+        except ValueError as e:
+            out.append({"error": str(e)})
+            break
+    auth.meter(a["aid"], "database")
+    return {"results": out, "count": len(out)}
