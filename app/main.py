@@ -1549,3 +1549,11 @@ async def db_batch(b: BatchIn, a=Depends(auth.require("database"))):
             break
     auth.meter(a["aid"], "database")
     return {"results": out, "count": len(out)}
+
+
+# create the policy and change-feed tables on boot
+try:
+    from . import dbfeatures as _dbf
+    _dbf.init()
+except Exception:
+    pass
