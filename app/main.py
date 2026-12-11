@@ -1577,7 +1577,7 @@ try:
 except Exception:
     pass
 
-@app.delete("/v1/console/keys/{key_id}")
+@app.delete("/v1/console/keys/{key_id}/purge")
 async def key_delete(key_id: str, a=Depends(auth.console_account)):
     row = db.one("SELECT id,revoked FROM api_keys WHERE id=? AND account_id=?", [key_id, a["aid"]])
     if not row:
