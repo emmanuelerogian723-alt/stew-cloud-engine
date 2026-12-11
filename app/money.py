@@ -151,7 +151,7 @@ def invoices(aid):
     return db.rows("SELECT id,period,subtotal_kobo,status,issued_at,paid_at FROM invoices WHERE account_id=? ORDER BY issued_at DESC", [aid])
 
 def spending_limit(aid):
-    return db.one("SELECT daily_kobo, monthly_kobo FROM spending_limits WHERE account_id=?") or {"daily_kobo": 0, "monthly_kobo": 0}
+    return db.one("SELECT daily_kobo, monthly_kobo FROM spending_limits WHERE account_id=?", [aid]) or {"daily_kobo": 0, "monthly_kobo": 0}
 
 def set_limit(aid, daily_kobo=0, monthly_kobo=0):
     db.run("INSERT OR REPLACE INTO spending_limits(account_id,daily_kobo,monthly_kobo,updated_at) VALUES(?,?,?,?)",
