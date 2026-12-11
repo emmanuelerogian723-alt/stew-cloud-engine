@@ -1,5 +1,5 @@
 """Stew Cloud engine. One API, one key, every service."""
-import asyncio, json, os, time, secrets, hmac, hashlib, httpx
+import asyncio, json, os, re, time, secrets, hmac, hashlib, httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,8 +25,25 @@ app = FastAPI(title="Stew Cloud", version="1.0.0", lifespan=lifespan,
 # literal feature paths must be registered before /{id} routes
 from .features import router as features_router  # noqa: E402
 app.include_router(features_router)
+_BURST: dict = {}
+
+def _burst_hit(key: str, per_sec: int = 25) -> bool:
+    """Per-second burst guard, so one script cannot saturate the engine."""
+    now = int(time.time())
+    n = _BURST.get(key, 0) + 1
+    _BURST[key] = n if n > 1 else 1
+    if n == 1:
+        asyncio.get_event_loop().call_later(1.0, lambda: _BURST.pop(key, None))
+    return n <= per_sec
+
+
 @app.middleware("http")
 async def ratelimit_headers(request: Request, call_next):
+    if request.url.path.startswith("/v1/"):
+        who = request.headers.get("authorization", "")[-12:] or (request.client.host if request.client else "anon")
+        if not _burst_hit(who):
+            return JSONResponse({"error": "Too many requests", "detail": "Burst limit is 25 requests per second. Retry in a moment."},
+                                status_code=429, headers={"Retry-After": "1"})
     response = await call_next(request)
     try:
         row = auth.current(request)
@@ -228,8 +245,10 @@ async def sql(b: SqlIn, a=Depends(auth.require("database"))):
         limit = plans.limits(a["plan"]).get("db_mb")
         out = await asyncio.to_thread(tenant.execute, a["aid"], b.sql, b.args, limit)
     except Exception as e:
-        msg = str(e).split("\n")[0][:200]
-        raise HTTPException(400, f"SQL rejected: {msg}")
+        msg = str(e).split("\n")[0]
+        msg = re.sub(r"t_[a-z0-9]+_[a-z0-9_]+", "your table", msg)
+        msg = re.sub(r"Some\(\"[^\"]*\"\)", "that token", msg)
+        raise HTTPException(400, "SQL rejected: " + msg[:160])
     auth.meter(a["aid"], "database", max(1, len(out["rows"])))
     return out
 
@@ -857,9 +876,9 @@ async def ocr(b: OcrIn, a=Depends(auth.require("ai"))):
         raise HTTPException(400, str(e))
     auth.meter(a["aid"], "ai")
     return {"text": out.get("text", ""), "engine": out.get("engine"),
-            "degraded": out.get("degraded"), "lines": out.get("lines", []),
+            "degraded": bool(out.get("degraded")) and not out.get("text"), "lines": out.get("lines", []),
             "table": out.get("table"), "markdown": out.get("markdown"),
-            "mean_confidence": out.get("mean_confidence"),
+            "mean_confidence": (out.get("mean_confidence") or None),
             "summary": visionmod.summary(out)}
 
 # ───────────────────────── Setia, the engineer agent
@@ -1557,3 +1576,15 @@ try:
     _dbf.init()
 except Exception:
     pass
+
+@app.delete("/v1/console/keys/{key_id}")
+async def key_delete(key_id: str, a=Depends(auth.console_account)):
+    row = db.one("SELECT id,revoked FROM api_keys WHERE id=? AND account_id=?", [key_id, a["aid"]])
+    if not row:
+        raise HTTPException(404, "No such key")
+    if not row["revoked"]:
+        raise HTTPException(409, "Revoke the key first, then delete it permanently")
+    db.run("DELETE FROM api_keys WHERE id=? AND account_id=?", [key_id, a["aid"]])
+    from .console import log_event as _log
+    _log(a["aid"], "key_deleted", key_id)
+    return {"deleted": key_id}

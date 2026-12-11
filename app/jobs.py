@@ -21,6 +21,8 @@ def listing(aid, limit=50):
 async def _exec(job):
     p = json.loads(job["payload"])
     if job["kind"] == "webhook":
+        from . import network
+        await asyncio.to_thread(network._check, p["url"])   # same SSRF guard as fetch
         async with httpx.AsyncClient(timeout=20) as c:
             r = await c.request(p.get("method", "POST"), p["url"], json=p.get("body"), headers=p.get("headers"))
             return {"status": r.status_code, "body": r.text[:500]}
@@ -42,7 +44,8 @@ async def worker():
                     db.run("UPDATE jobs SET status='done', result=? WHERE id=?", [json.dumps(res), j["id"]])
                 except Exception as e:
                     if j["attempts"] + 1 >= 3:
-                        db.run("UPDATE jobs SET status='failed', result=? WHERE id=?", [json.dumps({"error": str(e)[:300]}), j["id"]])
+                        db.run("UPDATE jobs SET status='failed', result=? WHERE id=?",
+                               [json.dumps({"error": str(e)[:300], "attempts": j["attempts"] + 1, "final": True}), j["id"]])
                     else:
                         db.run("UPDATE jobs SET status='queued', run_at=? WHERE id=?", [int(time.time()) + 30 * (j["attempts"] + 1), j["id"]])
         except Exception:
