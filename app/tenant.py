@@ -144,7 +144,7 @@ def execute(aid, sql: str, args=None, limit_mb: int | None = None):
     dbfeatures.guard(aid, sql)
     if _BLOCK.search(sql):
         raise ValueError("That statement touches a protected object")
-    _is_trigger = raw.lower().startswith("create trigger")
+    _is_trigger = sql.strip().lower().startswith("create trigger")
     if not _is_trigger and ";" in sql.strip().rstrip(";"):
         raise ValueError("One statement per call")
     raw = sql.strip().rstrip(";")

@@ -490,6 +490,12 @@ try:
     admin_init()
 except Exception:
     pass
+
+try:
+    from . import dbfeatures as _dbf
+    _dbf.init()
+except Exception:
+    pass
 from .infra import router as infra_router
 app.include_router(infra_router)
 
