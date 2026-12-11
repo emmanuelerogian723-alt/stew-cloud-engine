@@ -1,5 +1,6 @@
 """Stew Storage: S3-compatible object storage on Cloudflare R2, zero egress."""
-import boto3, secrets, time, mimetypes
+import boto3, secrets, time, mimetypes, io
+from .squeeze import THRESHOLD
 from botocore.config import Config
 from . import config, db
 
@@ -21,10 +22,22 @@ def put(account_id: str, name: str, data: bytes, ctype: str | None = None) -> di
     fid = "file_" + secrets.token_hex(6)
     ctype = ctype or mimetypes.guess_type(name)[0] or "application/octet-stream"
     k = _key(account_id, fid, name)
-    client().put_object(Bucket=config.R2_BUCKET, Key=k, Body=data, ContentType=ctype)
+    squeezed = None
+    if len(data) >= THRESHOLD:
+        try:
+            from . import squeeze
+            squeezed = squeeze.store(account_id, fid, data)
+            k = "squeeze:" + fid          # chunks carry the bytes; this key is the manifest
+        except Exception:
+            squeezed = None
+    if squeezed is None:
+        client().put_object(Bucket=config.R2_BUCKET, Key=k, Body=data, ContentType=ctype)
     db.run("INSERT INTO files(id,account_id,name,size,ctype,r2_key,created_at) VALUES(?,?,?,?,?,?,?)",
            [fid, account_id, name, len(data), ctype, k, int(time.time())])
-    return {"id": fid, "name": name, "size": len(data), "content_type": ctype}
+    out = {"id": fid, "name": name, "size": len(data), "content_type": ctype}
+    if squeezed:
+        out["squeeze"] = squeezed
+    return out
 
 def listing(account_id: str, limit: int = 100) -> list[dict]:
     return db.rows("SELECT id,name,size,ctype content_type,created_at FROM files "
@@ -61,5 +74,11 @@ def open_stream(account_id: str, file_id: str):
     row = db.one("SELECT name, ctype, r2_key FROM files WHERE id=? AND account_id=?", [file_id, account_id])
     if not row:
         return None
+    if str(row["r2_key"]).startswith("squeeze:"):
+        from . import squeeze
+        data = squeeze.load(account_id, str(row["r2_key"]).split(":", 1)[1])
+        if data is None:
+            return None
+        return {"body": io.BytesIO(data), "ctype": row["ctype"] or "application/octet-stream", "name": row["name"]}
     obj = client().get_object(Bucket=config.R2_BUCKET, Key=row["r2_key"])
     return {"body": obj["Body"], "ctype": row["ctype"] or "application/octet-stream", "name": row["name"]}

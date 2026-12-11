@@ -1470,3 +1470,11 @@ async def db_similar(name: str, b: SimilarIn, a=Depends(auth.require("database")
     auth.meter(a["aid"], "database")
     tenant.add_egress(a["aid"], len(json.dumps(out, default=str)))
     return out
+
+
+# ───────────────────────── Stew Squeeze
+@app.get("/v1/storage/squeeze")
+async def squeeze_stats(a=Depends(auth.require("storage"))):
+    """What deduplication and compression actually saved on this account."""
+    from . import squeeze
+    return await asyncio.to_thread(squeeze.stats, a["aid"])
