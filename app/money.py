@@ -49,6 +49,9 @@ def init():
             db.run("INSERT OR IGNORE INTO pricing_rules(product,resource,unit,price_kobo,version,updated_at) VALUES(?,?,?,?,1,?)",
                    [p, d["resource"], d["unit"], d["kobo"], now])
         except Exception: pass
+for _sql in ("ALTER TABLE wallet_tx ADD COLUMN product TEXT",):
+    try: db.run(_sql)
+    except Exception: pass
 init()
 
 def _wallet(aid):
@@ -84,14 +87,18 @@ def credit(aid, amount_kobo, ref, note="deposit"):
     return _post(aid, "deposit", amount_kobo, ref, note,
                  [("wallet_liability", "credit", amount_kobo), ("cash", "debit", amount_kobo)])
 
-def charge(aid, amount_kobo, ref, note="usage"):
+def charge(aid, amount_kobo, ref, note="usage", product=None):
     """Never let a wallet go negative: that is a hard stop, not an overdraft."""
     if amount_kobo <= 0: return {"charged": 0, "balance_kobo": balance(aid)}
     w = _wallet(aid)
     if w["balance_kobo"] < amount_kobo:
         raise PermissionError("Wallet balance is too low. Add funds to keep using overage.")
-    return _post(aid, "charge", -amount_kobo, ref, note,
-                 [("wallet_liability", "debit", amount_kobo), ("usage_revenue", "credit", amount_kobo)])
+    out = _post(aid, "charge", -amount_kobo, ref, note,
+                [("wallet_liability", "debit", amount_kobo), ("usage_revenue", "credit", amount_kobo)])
+    if product:
+        try: db.run("UPDATE wallet_tx SET product=? WHERE id=?", [product, out["tx"]])
+        except Exception: pass
+    return out
 
 def transactions(aid, limit=50):
     return db.rows("SELECT id,kind,amount_kobo,ref,note,balance_after,ts FROM wallet_tx WHERE account_id=? ORDER BY ts DESC LIMIT ?", [aid, limit])
@@ -119,7 +126,7 @@ def record(aid, product, quantity, resource=None, unit=None, provider=None, plan
     amount = int(round(billable / (10000 if unit.startswith("10k") else 1) * price))
     if amount <= 0: amount = 1
     try:
-        out = charge(aid, amount, "use_" + secrets.token_hex(4), f"{product} {billable:g} {unit}")
+        out = charge(aid, amount, "use_" + secrets.token_hex(4), f"{product} {billable:g} {unit}", product)
         return {"charged_kobo": amount, "balance_kobo": out["balance_kobo"]}
     except PermissionError as e:
         return {"charged_kobo": 0, "blocked": str(e)}
@@ -206,3 +213,40 @@ def revenue():
             "paying_customers": paying, "total_accounts": total_acc,
             "arpu_kobo": int(used / paying) if paying else 0,
             "subscriptions": subs, "generated_at": now}
+
+
+def revenue_range(start=None, end=None):
+    """Everything the admin board shows, for a real date range, from real records."""
+    now = int(time.time())
+    start = int(start or now - 30 * 86400); end = int(end or now)
+    rev = db.one("SELECT COALESCE(SUM(-amount_kobo),0) n FROM wallet_tx WHERE kind='charge' AND ts BETWEEN ? AND ?", [start, end])["n"]
+    dep = db.one("SELECT COALESCE(SUM(amount_kobo),0) n FROM wallet_tx WHERE kind='deposit' AND ts BETWEEN ? AND ?", [start, end])["n"]
+    cost = db.one("SELECT COALESCE(SUM(amount_kobo),0) n FROM provider_costs WHERE ts BETWEEN ? AND ?", [start, end])["n"]
+    by_product = db.rows("""SELECT COALESCE(product,'other') product, SUM(-amount_kobo) kobo, COUNT(*) charges
+                            FROM wallet_tx WHERE kind='charge' AND ts BETWEEN ? AND ? GROUP BY product ORDER BY kobo DESC""", [start, end])
+    by_provider = db.rows("""SELECT provider, SUM(amount_kobo) kobo, COUNT(*) records
+                             FROM provider_costs WHERE ts BETWEEN ? AND ? GROUP BY provider ORDER BY kobo DESC""", [start, end])
+    liab = db.one("SELECT COALESCE(SUM(balance_kobo),0) n FROM wallets")["n"]
+    paying = db.one("SELECT COUNT(*) n FROM accounts WHERE plan!='free'")["n"]
+    subs = {p: db.one("SELECT COUNT(*) n FROM accounts WHERE plan=?", [p])["n"] for p in plans.PLANS}
+    mrr = sum(plans.PLANS[p]["price_ngn"] * 100 * subs.get(p, 0) for p in plans.PLANS)
+    margin = round((rev - cost) / rev * 100, 1) if rev else 0
+    warnings = []
+    for row in by_product:
+        if rev and row["kobo"] / rev * 100 > 0 and cost and (row["kobo"] - 0) and margin < 70:
+            warnings.append(f"{row['product']} is below the 70% margin target")
+    return {"start": start, "end": end, "revenue_kobo": rev, "deposits_kobo": dep,
+            "provider_cost_kobo": cost, "gross_profit_kobo": rev - cost, "gross_margin": margin,
+            "wallet_liability_kobo": liab, "mrr_kobo": mrr, "arr_kobo": mrr * 12,
+            "paying_customers": paying, "arpu_kobo": int(rev / paying) if paying else 0,
+            "by_product": by_product, "by_provider": by_provider,
+            "subscriptions": subs, "warnings": sorted(set(warnings))}
+
+def add_provider_cost(provider, resource, amount_kobo, period="", note="", currency="NGN"):
+    cid = "pc_" + secrets.token_hex(5)
+    db.run("INSERT INTO provider_costs(id,provider,resource,amount_kobo,currency,period,note,ts) VALUES(?,?,?,?,?,?,?,?)",
+           [cid, provider[:40], resource[:60], int(amount_kobo), currency, period[:20], note[:200], int(time.time())])
+    return {"id": cid}
+
+def provider_costs(limit=100):
+    return db.rows("SELECT id,provider,resource,amount_kobo,currency,period,note,ts FROM provider_costs ORDER BY ts DESC LIMIT ?", [limit])

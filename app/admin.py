@@ -5,7 +5,7 @@ session table with an expiry, its own audit trail, and it refuses to start servi
 the owner has not set a password. Every action that changes a customer is recorded with
 who did it and what changed.
 """
-import hashlib, os, secrets, time
+import asyncio, hashlib, os, secrets, time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from . import auth, db
@@ -191,3 +191,52 @@ async def user_action(uid: str, b: ActionIn, email: str = Depends(require_admin)
 async def audit(limit: int = 100, email: str = Depends(require_admin)):
     return {"events": db.rows("SELECT email,action,target,detail,at FROM admin_audit ORDER BY at DESC LIMIT ?",
                               [max(1, min(500, limit))]) or []}
+
+
+# ───────────────────────── revenue intelligence
+from fastapi.responses import PlainTextResponse
+
+class CostIn(BaseModel):
+    provider: str
+    resource: str = "compute"
+    amount_ngn: float
+    period: str = ""
+    note: str = ""
+    currency: str = "NGN"
+
+@router.get("/revenue")
+async def revenue(days: int = 30, email: str = Depends(require_admin)):
+    from . import money
+    end = int(time.time()); start = end - max(1, min(days, 365)) * 86400
+    return await asyncio.to_thread(money.revenue_range, start, end)
+
+@router.get("/revenue.csv")
+async def revenue_csv(days: int = 30, email: str = Depends(require_admin)):
+    from . import money
+    end = int(time.time()); start = end - max(1, min(days, 365)) * 86400
+    d = await asyncio.to_thread(money.revenue_range, start, end)
+    lines = ["metric,value_kobo"]
+    for k in ("revenue_kobo", "deposits_kobo", "provider_cost_kobo", "gross_profit_kobo",
+              "wallet_liability_kobo", "mrr_kobo", "arr_kobo", "arpu_kobo"):
+        lines.append(f"{k},{d.get(k, 0)}")
+    lines.append("")
+    lines.append("product,revenue_kobo,charges")
+    for r in d.get("by_product", []):
+        lines.append(f"{r['product']},{r['kobo']},{r['charges']}")
+    lines.append("")
+    lines.append("provider,cost_kobo,records")
+    for r in d.get("by_provider", []):
+        lines.append(f"{r['provider']},{r['kobo']},{r['records']}")
+    return PlainTextResponse("\n".join(lines), media_type="text/csv",
+                             headers={"content-disposition": f'attachment; filename="stew-revenue-{days}d.csv"'})
+
+@router.get("/provider-costs")
+async def costs_list(email: str = Depends(require_admin)):
+    from . import money
+    return {"costs": await asyncio.to_thread(money.provider_costs)}
+
+@router.post("/provider-costs")
+async def costs_add(b: CostIn, email: str = Depends(require_admin)):
+    from . import money
+    return await asyncio.to_thread(money.add_provider_cost, b.provider, b.resource,
+                                   int(round(b.amount_ngn * 100)), b.period, b.note, b.currency)
