@@ -25,6 +25,8 @@ app = FastAPI(title="Stew Cloud", version="1.0.0", lifespan=lifespan,
 # literal feature paths must be registered before /{id} routes
 from .features import router as features_router  # noqa: E402
 app.include_router(features_router)
+from .stewcode_routes import router as code_router
+app.include_router(code_router)
 _BURST: dict = {}
 
 def _burst_hit(key: str, per_sec: int = 25) -> bool:
