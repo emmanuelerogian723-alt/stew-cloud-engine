@@ -210,3 +210,30 @@ async def screenshot(sid, path="/", width=1280, height=800):
     if code != 0 or not os.path.exists(out):
         raise RuntimeError("Chrome could not render that page")
     return out
+
+
+def _sign(secret, msg):
+    import hashlib, hmac
+    return hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def preview_token(sid, ttl=3600):
+    from . import config
+    exp = int(time.time()) + ttl
+    secret = config.ADMIN_SECRET or "stew"
+    return f"{exp}.{_sign(secret, sid + '|' + str(exp))}"
+
+
+def preview_token_ok(sid, token):
+    from . import config
+    try:
+        exp, sig = str(token).split(".", 1)
+        if int(exp) < int(time.time()):
+            return False
+        return _sign(config.ADMIN_SECRET or "stew", sid + "|" + exp) == sig
+    except Exception:
+        return False
+
+
+def get_any(sid):
+    return db.one("SELECT * FROM code_sessions WHERE id=?", [sid])

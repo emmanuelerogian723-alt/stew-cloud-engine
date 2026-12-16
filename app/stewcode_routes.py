@@ -1,6 +1,6 @@
 """HTTP surface for Stew Code."""
 import asyncio, httpx
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
@@ -144,9 +144,22 @@ async def code_shot(sid: str, path: str = "/", a=Depends(auth.require("compute")
     return FileResponse(f, media_type="image/png")
 
 
+@router.post("/v1/code/sessions/{sid}/preview/token")
+async def code_preview_token(sid: str, a=Depends(auth.require("compute"))):
+    await asyncio.to_thread(_own, a["aid"], sid)
+    return {"url": f"/api/v1/code/sessions/{sid}/preview/?t=" + stewcode.preview_token(sid), "ttl": 3600}
+
+
 @router.get("/v1/code/sessions/{sid}/preview/{path:path}")
-async def code_proxy(sid: str, path: str, a=Depends(auth.require("compute"))):
-    row = await asyncio.to_thread(_own, a["aid"], sid)
+async def code_proxy(sid: str, path: str, t: str = "", request: Request = None):
+    if t:
+        if not stewcode.preview_token_ok(sid, t):
+            raise HTTPException(401, "That preview link has expired")
+    else:
+        from . import auth as _auth
+        a = _auth.require("compute")(request)
+        await asyncio.to_thread(_own, a["aid"], sid)
+    row = await asyncio.to_thread(stewcode.get_any, sid)
     port = row.get("port")
     if not port or not await asyncio.to_thread(stewcode.preview_alive, port):
         raise HTTPException(409, "No preview is running. Start one with POST /preview")
