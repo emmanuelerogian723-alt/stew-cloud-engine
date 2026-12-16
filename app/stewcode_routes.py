@@ -147,23 +147,31 @@ async def code_shot(sid: str, path: str = "/", a=Depends(auth.require("compute")
 @router.post("/v1/code/sessions/{sid}/preview/token")
 async def code_preview_token(sid: str, a=Depends(auth.require("compute"))):
     await asyncio.to_thread(_own, a["aid"], sid)
-    return {"url": f"/api/v1/code/sessions/{sid}/preview/?t=" + stewcode.preview_token(sid), "ttl": 3600}
+    return {"url": f"/api/v1/code/sessions/{sid}/preview?t=" + stewcode.preview_token(sid), "ttl": 3600}
 
 
-@router.get("/v1/code/sessions/{sid}/preview/{path:path}")
-async def code_proxy(sid: str, path: str, t: str = "", request: Request = None):
+async def _proxy(sid: str, path: str, t: str, request: Request):
     if t:
         if not stewcode.preview_token_ok(sid, t):
             raise HTTPException(401, "That preview link has expired")
     else:
-        from . import auth as _auth
-        a = _auth.require("compute")(request)
+        a = auth.require("compute")(request)
         await asyncio.to_thread(_own, a["aid"], sid)
     row = await asyncio.to_thread(stewcode.get_any, sid)
-    port = row.get("port")
+    port = (row or {}).get("port")
     if not port or not await asyncio.to_thread(stewcode.preview_alive, port):
         raise HTTPException(409, "No preview is running. Start one with POST /preview")
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as c:
         r = await c.get(f"http://127.0.0.1:{int(port)}/{path}")
     return Response(content=r.content, status_code=r.status_code,
                     media_type=r.headers.get("content-type", "text/html"))
+
+
+@router.get("/v1/code/sessions/{sid}/preview")
+async def code_proxy_root(sid: str, t: str = "", request: Request = None):
+    return await _proxy(sid, "", t, request)
+
+
+@router.get("/v1/code/sessions/{sid}/preview/{path:path}")
+async def code_proxy(sid: str, path: str, t: str = "", request: Request = None):
+    return await _proxy(sid, path, t, request)
